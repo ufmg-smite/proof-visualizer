@@ -14,7 +14,8 @@ and get one, then explore it as an interactive graph and tables.
 - **Carcara.** Check or elaborate the current proof. "Elaborate slice from this node" (node context menu) slices the
   proof from a step, elaborates the slice and splices the result back into the original proof. Carcara runs in the
   browser (WebAssembly, the default when deployed) or on the local bridge; choose in Carcara > Carcara settings.
-  In the browser, steps that need an external solver (`lia_generic`) cannot be elaborated or checked.
+  `lia_generic` steps are replaced by a cvc5 proof when elaborating on the bridge (Carcara's `--smt-solver`, with the
+  bridge's own cvc5); in the browser they stay holes, and the result says so.
 - **Image export.** In the graph style, Download saves the whole visible graph as PNG (2x resolution, white
   background) or SVG, regardless of pan and zoom. "Select region…" lets you drag a rectangle on the canvas and save
   just that area as PNG or SVG.
@@ -85,10 +86,30 @@ To deploy to GitHub Pages by hand, run `make verit-wasm carcara-wasm` (or set `V
 directories with the built files) before `npm run deploy`; otherwise the published app has no veriT wasm option and
 Carcara only works through a local bridge.
 
-CI deploy: `.github/workflows/pages.yml` builds the veriT and Carcara wasm (each with its own Docker layer cache scope;
-the Carcara build compiles GMP and Rust, so a cold run adds a couple of minutes), type-checks, lints, tests and builds the frontend, and
-deploys it on every push to `main` or `improvements`. In the repository settings, set Pages to use "GitHub Actions" as
-its source and let the `github-pages` environment deploy from those branches.
+### CI/CD (GitHub Actions)
+
+| Workflow | Runs on | What |
+| --- | --- | --- |
+| `.github/workflows/ci.yml` | pull requests, pushes to any other branch, manual, and as a called workflow | veriT and Carcara wasm builds (artifacts), then in parallel: frontend typecheck, eslint, tests (with the real wasm) and build; bridge tests against the real cvc5, veriT and native Carcara; a no-push build of the static Docker image |
+| `.github/workflows/pages.yml` | pushes to `main` / `improvements`, manual | calls `ci.yml`, then deploys that run's `github-pages` artifact. It never rebuilds, so the deployed site is the one that was tested. Pull requests never deploy |
+
+Pushes to `main` and `improvements` get their CI through `pages.yml` (running `ci.yml` as well would do the work twice).
+A manual run of `pages.yml` from any other branch runs CI but skips the deploy. `ci.yml` cancels a superseded run of the
+same ref; deploys are queued and never cancelled. Dependabot (`.github/dependabot.yml`) opens weekly grouped
+minor/patch updates for the pinned actions and for the `frontend/` and `bridge/` npm packages. Every action is pinned by
+commit SHA; Dependabot keeps the SHAs current.
+
+Caching: each Docker build uses the GitHub Actions cache (`type=gha,mode=max`) under its own scope (`verit-wasm`,
+`carcara-wasm`, `bridge-test`, `web-image`), plus the npm cache. The native Carcara build in `bridge/Dockerfile` uses
+BuildKit cache mounts for cargo, but those are not exported to the gha cache. They do not need to be: the result of that
+`RUN` step is a normal layer, which `mode=max` stores, so a run with the same Dockerfile and `CARCARA_REV` skips the
+compile completely. Bumping `CARCARA_REV` (or the base image) rebuilds from scratch. Rough timings: cold, 10-20 minutes
+(the Rust and GMP builds dominate); warm, 3-5 minutes. Caches written on a pull request are visible only to that PR,
+so the first PR run after a cache eviction is cold.
+
+To deploy from a fork: Settings > Pages > Source: "GitHub Actions". Then Settings > Environments > `github-pages` >
+Deployment branches: allow `main` and `improvements` (selected branches), or the deploy job is rejected. No workflow
+edits are needed, and nothing in them depends on the repository name (`base: './'`).
 
 ## Architecture
 
@@ -159,8 +180,10 @@ from [netolcc06/carcara-wasm](https://github.com/netolcc06/carcara-wasm) and
   package that cannot import frontend code); `carcaraCli.test.ts` pins the same cases as the bridge unit tests.
 - Backend choice: Carcara > Carcara settings, stored in `localStorage` (`pv.carcaraBackend`). Unset means in the browser
   when the wasm build is deployed, else the bridge. Your custom RARE text (same dialog) is used by both.
-- Limits of the browser build: no external tools (so `lia_generic` steps stay holes, and the result says so), no
-  threads, 4 GB of memory. Details in [`wasm/carcara/README.md`](wasm/carcara/README.md).
+- Limits of the browser build: no external tools (so `lia_generic` steps stay holes, and the result says so: the bridge
+  can elaborate them with its cvc5, the browser cannot call the in-browser cvc5 from inside Carcara), no threads, 4 GB
+  of memory, and a nesting depth limit (terms nested more than about 900 levels deep (Chrome/Edge; about 1900 in Firefox) overflow the JS engine's call
+  stack; the UI then says so and points to the bridge). Details in [`wasm/carcara/README.md`](wasm/carcara/README.md).
 - `src/solvers/carcaraWasm.integration.test.ts` runs the real build in Node (check, slice, elaborate and splice) and is
   skipped when `wasm/carcara/dist` is missing.
 
