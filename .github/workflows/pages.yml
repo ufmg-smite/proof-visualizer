@@ -1,5 +1,6 @@
-# Builds the frontend (with the in-browser cvc5, veriT and Carcara) and deploys it to GitHub Pages.
+# CD: deploys to GitHub Pages the site that ci.yml built and tested in this same run (no second build).
 # Pages must use "GitHub Actions" as its source, and the github-pages environment must allow the branch.
+# Runs only for pushes to the deploy branches and manual dispatch; pull requests never trigger it.
 name: Deploy to GitHub Pages
 
 on:
@@ -9,72 +10,32 @@ on:
 
 permissions:
     contents: read
-    pages: write
-    id-token: write
 
+# Deploys are queued, never cancelled mid-flight (a newer pending run replaces an older pending one)
 concurrency:
     group: pages
-    cancel-in-progress: true
+    cancel-in-progress: false
 
 jobs:
-    build:
-        runs-on: ubuntu-24.04
-        steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-            # veriT -> WebAssembly (wasm/verit/Dockerfile), cached between runs
-            - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-            - name: Build veriT (WebAssembly)
-              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-              with:
-                  context: wasm/verit
-                  target: dist
-                  outputs: type=local,dest=wasm/verit/dist
-                  cache-from: type=gha,scope=verit-wasm
-                  cache-to: type=gha,mode=max,scope=verit-wasm
-
-            # Carcara -> WebAssembly (wasm/carcara/Dockerfile). The Rust and GMP build is the heavy part (minutes when
-            # cold); its layers are cached under their own scope, so the veriT and Carcara caches do not evict each other.
-            - name: Build Carcara (WebAssembly)
-              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-              with:
-                  context: wasm/carcara
-                  target: dist
-                  outputs: type=local,dest=wasm/carcara/dist
-                  cache-from: type=gha,scope=carcara-wasm
-                  cache-to: type=gha,mode=max,scope=carcara-wasm
-
-            - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-              with:
-                  node-version: 22
-                  cache: npm
-                  cache-dependency-path: frontend/package-lock.json
-
-            - name: Install
-              working-directory: frontend
-              run: npm ci
-            - name: Typecheck, lint and test
-              working-directory: frontend
-              run: |
-                  npm run typecheck
-                  npx eslint .
-                  npm test
-            # Also downloads the official cvc5 wasm and copies the veriT and Carcara builds (prebuild)
-            - name: Build
-              working-directory: frontend
-              run: npm run build
-
-            - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-            - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-              with:
-                  path: frontend/dist
+    ci:
+        uses: ./.github/workflows/ci.yml
+        permissions:
+            contents: read
 
     deploy:
-        needs: build
+        needs: ci
+        # A manual run from any other branch builds and tests, but does not deploy
+        if: github.ref_type == 'branch' && contains(fromJSON('["main", "improvements"]'), github.ref_name)
         runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: read
+            pages: write
+            id-token: write
         environment:
             name: github-pages
             url: ${{ steps.deployment.outputs.page_url }}
         steps:
+            # Picks up the "github-pages" artifact uploaded by the frontend job of ci.yml
             - id: deployment
               uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

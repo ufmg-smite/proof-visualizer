@@ -1,0 +1,165 @@
+# CI: wasm builds, frontend checks, bridge tests against the real solvers, and the static image build.
+# Also reusable: pages.yml calls it on pushes to the deploy branches and deploys the artifact built here, so those
+# pushes get CI through pages.yml (not through the push trigger below, which would run it twice).
+name: CI
+
+on:
+    pull_request:
+    push:
+        branches-ignore: [main, improvements]
+    workflow_dispatch:
+    workflow_call:
+
+permissions:
+    contents: read
+
+# Superseded runs of the same ref are cancelled
+concurrency:
+    group: ci-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    # veriT -> WebAssembly (wasm/verit/Dockerfile)
+    wasm-verit:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+            - name: Build veriT (WebAssembly)
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+              with:
+                  context: wasm/verit
+                  target: dist
+                  outputs: type=local,dest=wasm/verit/dist
+                  cache-from: type=gha,scope=verit-wasm
+                  cache-to: type=gha,mode=max,scope=verit-wasm
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: wasm-verit
+                  path: wasm/verit/dist
+                  if-no-files-found: error
+                  retention-days: 3
+
+    # Carcara -> WebAssembly (wasm/carcara/Dockerfile). Rust and GMP from source: the heavy build when cold.
+    wasm-carcara:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 45
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+            - name: Build Carcara (WebAssembly)
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+              with:
+                  context: wasm/carcara
+                  target: dist
+                  outputs: type=local,dest=wasm/carcara/dist
+                  cache-from: type=gha,scope=carcara-wasm
+                  cache-to: type=gha,mode=max,scope=carcara-wasm
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: wasm-carcara
+                  path: wasm/carcara/dist
+                  if-no-files-found: error
+                  retention-days: 3
+
+    # Typecheck, lint, tests (including the real wasm integration tests) and the production build.
+    # The built site is the artifact that pages.yml deploys.
+    frontend:
+        needs: [wasm-verit, wasm-carcara]
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: wasm-verit
+                  path: wasm/verit/dist
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: wasm-carcara
+                  path: wasm/carcara/dist
+            - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              with:
+                  node-version: 22
+                  cache: npm
+                  cache-dependency-path: frontend/package-lock.json
+            - name: Install
+              working-directory: frontend
+              run: npm ci
+            - name: Typecheck
+              working-directory: frontend
+              run: npm run typecheck
+            - name: Lint
+              working-directory: frontend
+              run: npx eslint .
+            - name: Test
+              working-directory: frontend
+              run: npm test
+            # Also downloads the official cvc5 wasm and copies the veriT and Carcara builds (prebuild)
+            - name: Build
+              working-directory: frontend
+              run: npm run build
+            - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+              with:
+                  path: frontend/dist
+                  retention-days: 3
+
+    # cvc5, veriT and native Carcara (cargo, from source) run for real. The cargo build lives in a layer that the
+    # gha cache stores whole (mode=max); see README "CI". Cache mounts are not exported, and do not need to be.
+    bridge-test:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 45
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+            - name: Build the test image
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+              with:
+                  context: bridge
+                  target: test
+                  build-contexts: fixtures=frontend/src/alethe/__fixtures__
+                  load: true
+                  tags: pv-bridge-test
+                  cache-from: type=gha,scope=bridge-test
+                  cache-to: type=gha,mode=max,scope=bridge-test
+            - name: Run the bridge tests
+              run: docker run --rm pv-bridge-test
+
+    # Build only (no push): catches Dockerfile breakage. Same named contexts as docker-compose.yml `web`.
+    web-image:
+        needs: [wasm-verit, wasm-carcara]
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: wasm-verit
+                  path: wasm/verit/dist
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: wasm-carcara
+                  path: wasm/carcara/dist
+            - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+            - name: Build the static image
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+              with:
+                  context: frontend
+                  build-contexts: |
+                      verit-dist=wasm/verit/dist
+                      carcara-dist=wasm/carcara/dist
+                      carcara-rare=bridge/rare
+                  push: false
+                  cache-from: type=gha,scope=web-image
+                  cache-to: type=gha,mode=max,scope=web-image
