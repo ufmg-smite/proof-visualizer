@@ -22,6 +22,8 @@ export interface ToolInfo {
 
 export interface CarcaraToolInfo extends ToolInfo {
     rareFile?: string | null;
+    /** The cvc5 command the bridge gives Carcara for `lia_generic` elaboration, or null. */
+    smtSolver?: string | null;
 }
 
 export interface BridgeHealth {
@@ -56,9 +58,16 @@ export interface CarcaraCheckResponse {
     timedOut?: boolean;
 }
 
+/**
+ * Bridge only: whether `lia_generic` steps were elaborated with the bridge's cvc5. `failed`: the run with the solver
+ * failed and the bridge fell back to plain elaboration; `unavailable`: needed but not configured.
+ */
+export type SmtSolverStatus = 'unneeded' | 'unavailable' | 'used' | 'failed';
+
 export type CarcaraElaborateRequest = CarcaraBase;
 export interface CarcaraElaborateResponse {
     proof: string | null;
+    smtSolver?: SmtSolverStatus | null;
     stdout: string;
     stderr: string;
     exitCode: number | null;
@@ -75,6 +84,7 @@ export interface CarcaraSliceResponse {
     slicedProof: string | null;
     slicedProblem: string | null;
     elaboratedProof: string | null;
+    smtSolver?: SmtSolverStatus | null;
     stdout: string;
     stderr: string;
     exitCode: number | null;

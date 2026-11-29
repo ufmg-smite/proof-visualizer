@@ -197,6 +197,51 @@ describe('carcaraWasm', () => {
         expect(r.stderr).toContain('RuntimeError: unreachable');
     });
 
+    it('a stack overflow in the worker becomes a clear nesting error', async () => {
+        const { WASM_NESTING_LIMIT } = await import('./carcaraWasm');
+        for (const error of [
+            'Maximum call stack size exceeded',
+            'too much recursion',
+            'Aborted(Assertion failed: stack overflow)',
+        ]) {
+            const { p, worker } = await started((m) => m.carcaraCheckWasm(req));
+            worker.reply({ exitCode: null, error });
+            const e = await p.then(
+                () => null,
+                (x: unknown) => x,
+            );
+            expect(e).toBeInstanceOf(Error);
+            expect((e as Error).name).toBe('CarcaraNestingError');
+            expect((e as Error).message).toMatch(/nested too deeply for the in-browser Carcara/);
+            expect((e as Error).message).toContain(`about ${WASM_NESTING_LIMIT} levels`);
+            expect((e as Error).message).toContain('local bridge');
+            expect(worker.terminated).toBe(true);
+            FakeWorker.instances = [];
+        }
+    });
+
+    it('the emscripten stack check (WebKit) is reported the same way', async () => {
+        const { p, worker } = await started((m) => m.carcaraCheckWasm(req));
+        worker.reply({
+            exitCode: null,
+            error: 'RuntimeError: Unreachable code should not be executed',
+            stderr: 'Aborted(Stack overflow! Stack cookie has been overwritten at 0x00020fe0)\n',
+        });
+        await expect(p).rejects.toMatchObject({ name: 'CarcaraNestingError' });
+        // an unrelated crash is not blamed on nesting
+        FakeWorker.instances = [];
+        const second = await started((m) => m.carcaraCheckWasm(req));
+        second.worker.reply({ exitCode: null, error: 'RuntimeError: unreachable', stderr: 'thread panicked\n' });
+        expect((await second.p).exitCode).toBeNull();
+    });
+
+    it('an uncaught overflow event in the worker is reported the same way', async () => {
+        const { p, worker } = await started((m) => m.carcaraElaborateWasm(req));
+        worker.onerror?.({ message: 'Uncaught RangeError: Maximum call stack size exceeded' } as ErrorEvent);
+        await expect(p).rejects.toMatchObject({ name: 'CarcaraNestingError' });
+        expect(worker.terminated).toBe(true);
+    });
+
     it('rejects denied user args', async () => {
         const { carcaraCheckWasm } = await import('./carcaraWasm');
         await expect(carcaraCheckWasm({ ...req, args: ['--smt-solver=cvc5'] })).rejects.toThrow('not allowed');

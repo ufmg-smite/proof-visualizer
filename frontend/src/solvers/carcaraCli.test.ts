@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
     CARCARA_DEFAULT_ARGS,
+    BRIDGE_NO_SMT_SOLVER_NOTE,
+    BRIDGE_SMT_SOLVER_FAILED_NOTE,
     EXTERNAL_TOOL_NOTE,
+    externalToolNote,
     buildCarcaraArgs,
     buildCarcaraArgv,
     looksLikeProblem,
@@ -106,5 +109,17 @@ describe('carcara output', () => {
         expect(needsExternalTool('(step t1 (cl p) :rule resolution)')).toBe(false);
         expect(needsExternalTool('(assume lia_generic p)')).toBe(false);
         expect(EXTERNAL_TOOL_NOTE).toContain('lia_generic');
+    });
+
+    it('words the limit per backend and bridge solver status', () => {
+        const lia = '(step t1 (cl p) :rule lia_generic)';
+        expect(externalToolNote('wasm', lia)).toBe(EXTERNAL_TOOL_NOTE);
+        expect(externalToolNote('wasm', '(step t1 (cl) :rule resolution)')).toBeUndefined();
+        expect(externalToolNote('wasm', lia, 'used')).toBe(EXTERNAL_TOOL_NOTE);
+        expect(externalToolNote('bridge', lia, 'used')).toBeUndefined();
+        expect(externalToolNote('bridge', lia, 'unneeded')).toBeUndefined();
+        expect(externalToolNote('bridge', lia)).toBeUndefined();
+        expect(externalToolNote('bridge', lia, 'unavailable')).toBe(BRIDGE_NO_SMT_SOLVER_NOTE);
+        expect(externalToolNote('bridge', lia, 'failed')).toBe(BRIDGE_SMT_SOLVER_FAILED_NOTE);
     });
 });

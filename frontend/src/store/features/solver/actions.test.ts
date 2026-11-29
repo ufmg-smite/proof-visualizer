@@ -19,7 +19,7 @@ import {
     saveCarcaraBackend,
     saveRare,
 } from './actions';
-import { EXTERNAL_TOOL_NOTE } from '../../../solvers';
+import { BRIDGE_NO_SMT_SOLVER_NOTE, BRIDGE_SMT_SOLVER_FAILED_NOTE, EXTERNAL_TOOL_NOTE } from '../../../solvers';
 
 vi.mock('../../../solvers', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../solvers')>()),
@@ -461,6 +461,23 @@ describe('carcara backend', () => {
         await store.dispatch(elaborateProofAction());
         expect(store.getState().solver.toast).toMatchObject({ intent: 'warning' });
         expect(store.getState().solver.toast?.message).toContain(EXTERNAL_TOOL_NOTE);
+    });
+
+    it('tells what the bridge did with lia_generic steps when elaborating', async () => {
+        const run = async (smtSolver: 'used' | 'failed' | 'unavailable') => {
+            carcaraElaborate.mockResolvedValue({ ...base, proof: LG_PROOF, smtSolver });
+            const store = createAppStore();
+            store.dispatch(saveCarcaraBackend('bridge'));
+            store.dispatch(loadProof({ name: 'lg.alethe', text: LG_PROOF, smt: LG_SMT }));
+            await store.dispatch(elaborateProofAction());
+            return store.getState().solver.toast;
+        };
+        expect(await run('used')).toMatchObject({ intent: 'success' });
+        const failed = await run('failed');
+        expect(failed).toMatchObject({ intent: 'warning' });
+        expect(failed?.message).toContain(BRIDGE_SMT_SOLVER_FAILED_NOTE);
+        const unavailable = await run('unavailable');
+        expect(unavailable?.message).toContain(BRIDGE_NO_SMT_SOLVER_NOTE);
     });
 
     it('does not add the note for the bridge, or for proofs without such steps', async () => {

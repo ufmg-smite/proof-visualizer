@@ -74,20 +74,78 @@ timings and a few stress cases. Run `./bench.sh [image]` in WSL/Linux after `doc
 
 ## Limitations
 
-- **No external tools.** `--smt-solver`, `--sat-solver`, `--drat-checker` need processes. The app denies those flags
-  (like the bridge) and never passes them; if they were passed the build fails with `failed to spawn external tool
-  process`. `lia_generic` steps stay holes: `check` says `holey` and `elaborate` leaves the step as is, with the warning
-  `encountered "lia_generic" rule, ignoring`. The app's bridge calls behave the same way (it passes no solver either), but
-  a bridge can be configured with extra default arguments; in the browser it cannot.
+- **No external tools.** `--smt-solver`, `--sat-solver`, `--drat-checker` need processes. The app denies those flags and
+  never passes them; if they were passed the build fails with `failed to spawn external tool process`. `lia_generic` steps
+  stay holes: `check` says `holey` and `elaborate` leaves the step as is, with the warning `encountered "lia_generic" rule,
+  ignoring`. The bridge does better: it passes its own cvc5 as `--smt-solver` and replaces the step by a cvc5 proof (see
+  the bridge README). The UI says which of the two happened.
+  See "Why `--smt-solver` is not wired to the cvc5 wasm" below.
 - **No threads.** `--num-threads` greater than 1 and `bench` panic in `checker/parallel.rs`. Do not pass them.
 - **4 GB memory limit** (wasm32). Input files are copied into the in-memory filesystem, so a large proof counts twice.
-- **Recursion depth.** The wasm call stack is the engine's (about 1 MB in V8), not the 8 MB emscripten stack, so deeply
-  nested terms hit `RangeError: Maximum call stack size exceeded` earlier than natively: with the bench's term
-  `(f (f ... x))`, nesting 2000 is fine in both, 3000 fails in wasm only, 5000 fails in both (native aborts with a stack
-  overflow). The error is reported, not silent.
+- **Recursion depth.** The recursive parser overflows the JS engine's call stack long before the 8 MB emscripten stack.
+  Limit for `(f (f ... x))`: about **900** levels in Chromium workers (Chrome, Edge), about 1900 in Firefox, about 5700 in
+  WebKit, 2018 in Node 22 (native: about 2000 to 3000, 5000 aborts). The failure is a catchable `RangeError` (Firefox:
+  `InternalError: too much recursion`; WebKit: the emscripten stack check, `Stack overflow! Stack cookie has been
+  overwritten`). The app turns all three into "This proof is nested too deeply for the in-browser Carcara ... use the local
+  bridge". See "Nesting depth" below.
 - **Speed.** About native speed in Node (a 300,000-step synthetic proof checks in 1.26 s vs 1.21 s native); the issue
   measured about 3x slower than native in Chrome on a very large proof.
 - **Fragile build.** It depends on a GMP built outside Cargo, `force-cross` and the `CC` wrapper.
+
+## Nesting depth
+
+Phase: the **parser**. A name-preserving build (`--profiling-funcs`) shows the cycle `Parser::parse_term` ->
+`parse_application` (the largest function of the cycle, about 10k instructions) -> `parse_sequence` -> `parse_term`, three
+engine frames per nesting level; `carcara parse` alone fails at the same depth as `check` and `elaborate`. The checker,
+elaborator and printer are not what limits `(f (f ... x))` terms. The engine's stack (about 1 MB in V8 and Node, less in
+a Chromium worker) is used by the wasm frames themselves, whose size comes from the register spills of those large
+functions; the 8 MB `-sSTACK_SIZE` is the separate linear-memory stack (about 1.4 KB per level) and only binds in WebKit.
+
+Measured with `depth.sh` (Node 22, V8 12.4), `depth-browser.sh` (Playwright 1.50: Chromium 133, Firefox 134, WebKit 18.2,
+headless, in a Worker) and `timing.sh` (`check` of the 300,000-step synthetic proof in Node, median of 7). Build options
+via `docker build --build-arg OPT_LEVEL=... CODEGEN_UNITS=... PROFILE=release STACK_SIZE=... EXTRA_LINK=...`:
+
+| build | .wasm bytes | Node | Chromium | Firefox | WebKit | 300k steps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| default (opt 3, LTO) | 2,740,452 | 2018 | 931 | 1897 | 5689 | 1190 ms |
+| codegen-units=1 | 2,566,747 | 2018 | 879 | 1953 | 5498 | 1213 ms |
+| no LTO (`PROFILE=release`) | 3,037,517 | 1895 | 904 | 1953 | 6932 | 1186 ms |
+| opt 2 | 2,871,561 | 1787 | 855 | 1697 | 5509 | 1292 ms |
+| opt 1 | 3,954,218 | 1810 | 876 | 1896 | 6128 | 2086 ms |
+| opt s | 2,167,744 | 1955 | 892 | 1897 | 6644 | 1433 ms |
+| opt z | 1,854,257 | 2121 | 1005 | 2228 | 6785 | 2678 ms |
+| `-sSTACK_SIZE=1MB` | 2,740,452 | 703 (linear stack overflows) | not measured | not measured | not measured | 1166 ms |
+
+`-sSTACK_SIZE=64MB` was built but its browser runs did not finish, so it has no numbers here. Node `--stack-size` was not
+measured either.
+
+Conclusion: no build option moves the limit by more than about 10 %; the best one (`z`) costs 2.2x in speed, so the
+default (opt 3 + LTO) stays and the limit is documented instead (`WASM_NESTING_LIMIT` in `carcaraWasm.ts`, 900, the lowest
+engine). `STACK_SIZE` only matters below the 8 MB default (1 MB halves V8's depth, via the linear stack) and for WebKit.
+A real fix needs Carcara upstream: an iterative parser (or explicit stacks in `parse_term`) and the same for the other
+recursive passes (printer, `Rc` drop, polyeq); then depth would be bounded by memory only, also natively.
+
+## Why `--smt-solver` is not wired to the cvc5 wasm
+
+Option 4 of the issue (a `--js-library` function replacing `std::process::Command`) needs the JS side to run cvc5
+*synchronously*, inside the call from Carcara's wasm frame. Checked against the shipped cvc5 1.4.2 glue (non-modular):
+
+- Evaluating it in a scoped function (`new Function('Module', 'globalThis', ...)` with `window`, `WorkerGlobalScope`,
+  `process` shadowed) works, a synchronous `new WebAssembly.Module` and `new WebAssembly.Instance` work (about 35 ms to
+  compile in Node), and a synchronous `instantiateWasm` is accepted.
+- But start-up is promise based: the glue ends with `createWasm().then(() => run())`, `createWasm` is an `async
+  function`, and `main` only runs from that continuation. In the probe, `instantiateWasm` ran during evaluation and `main`
+  (stdout) only after the stack unwound. A wasm-to-JS call cannot return to the event loop, so stdout cannot be had
+  synchronously. Without editing the glue (not allowed) there is no hook that avoids this.
+- Waiting for a second worker with `Atomics.wait` needs `SharedArrayBuffer`, i.e. COOP/COEP headers, which GitHub Pages
+  cannot send.
+- Making the call asynchronous instead (JSPI or Asyncify on Carcara) would work in principle but JSPI is not available in
+  all supported browsers and Asyncify slows everything down; not shipped.
+
+Upstream change that would make it clean: a library entry point (issue option 3) with a callback or an `ExternalTool`
+trait object, so the embedding can answer with a Promise (or run the solver synchronously itself); or a cvc5 build with
+`MODULARIZE` and a synchronous start (`INVOKE_RUN=0`, `callMain` after `await createCvc5()` in the same worker, which still
+needs an async host call from Carcara).
 
 ## Licences
 

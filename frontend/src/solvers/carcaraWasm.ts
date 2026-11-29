@@ -60,6 +60,24 @@ function bundledRareFile(): Promise<string | null> {
     return bundledRare;
 }
 
+/** Nesting depth of `(f (f ... x))` that the build handles in the weakest engine measured (Chromium workers; Firefox ~1900); wasm/carcara/README.md has the measurements. */
+export const WASM_NESTING_LIMIT = 900;
+
+// V8 / JavaScriptCore: RangeError "Maximum call stack size exceeded"; Firefox: InternalError "too much recursion";
+// emscripten's own check (STACK_OVERFLOW_CHECK) aborts with "Stack overflow! Stack cookie has been overwritten".
+const STACK_OVERFLOW = /call stack size exceeded|too much recursion|stack overflow/i;
+
+/** The proof (or problem) nests terms deeper than the engine's call stack allows for the recursive parser. */
+export class CarcaraNestingError extends Error {
+    constructor(detail: string) {
+        super(
+            `This proof is nested too deeply for the in-browser Carcara (limit about ${WASM_NESTING_LIMIT} levels of nested terms in Chrome and Edge, about twice that in Firefox); ` +
+                `use the local bridge (Carcara backend: bridge), which has a larger stack. (${detail})`,
+        );
+        this.name = 'CarcaraNestingError';
+    }
+}
+
 interface Exec {
     exitCode: number | null;
     stdout: string;
@@ -83,6 +101,9 @@ async function exec(
         load: compiledModule,
         createWorker: () => new Worker(new URL('./carcara.worker.ts', import.meta.url), { type: 'classic' }),
         request: (wasmModule): CarcaraWorkerRequest => ({ argv, files, outputs, baseUrl: baseUrl(), wasmModule }),
+    }).catch((e: unknown) => {
+        // An overflow that escapes the worker's own handler (uncaught error event)
+        throw e instanceof Error && STACK_OVERFLOW.test(e.message) ? new CarcaraNestingError(e.message) : e;
     });
     const { durationMs } = job;
     if (job.timedOut) {
@@ -96,6 +117,9 @@ async function exec(
         };
     }
     const msg = job.msg;
+    // WebKit gets to the 8 MB emscripten stack first: its stack check prints "Stack overflow!" and traps
+    if (msg.error && (STACK_OVERFLOW.test(msg.error) || STACK_OVERFLOW.test(msg.stderr)))
+        throw new CarcaraNestingError(msg.error);
     return {
         exitCode: msg.exitCode,
         stdout: msg.stdout,

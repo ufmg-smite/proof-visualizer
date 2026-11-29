@@ -13,6 +13,11 @@ ARG RUST_VERSION=1.93.1
 ARG RUSTUP_VERSION=1.28.2
 ARG RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c
 ARG PROFILE=release-lto
+# Experiment knobs, all empty by default (the profile's own settings): see build.sh and the README's depth table.
+ARG OPT_LEVEL=
+ARG CODEGEN_UNITS=
+ARG STACK_SIZE=8MB
+ARG EXTRA_LINK=
 
 RUN apt-get update && apt-get install -y --no-install-recommends m4 xz-utils \
     && rm -rf /var/lib/apt/lists/*
@@ -49,7 +54,8 @@ COPY --chmod=0755 emcc-run.sh build.sh /opt/carcara-build/
 RUN --mount=type=cache,target=/opt/cargo/registry \
     --mount=type=cache,target=/opt/cargo/git \
     --mount=type=cache,target=/build/carcara/target \
-    GMP_WASM_PREFIX=/opt/gmp PROFILE="${PROFILE}" OUT=/out /opt/carcara-build/build.sh \
+    GMP_WASM_PREFIX=/opt/gmp PROFILE="${PROFILE}" OPT_LEVEL="${OPT_LEVEL}" CODEGEN_UNITS="${CODEGEN_UNITS}" \
+    STACK_SIZE="${STACK_SIZE}" EXTRA_LINK="${EXTRA_LINK}" OUT=/out /opt/carcara-build/build.sh \
     && ls -la /out
 
 # Licence texts shipped next to the binaries: Carcara (Apache-2.0), its NOTICE if any, and GMP.

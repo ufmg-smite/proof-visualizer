@@ -80,14 +80,48 @@ for (const [name, p, q] of pairs) {
 for (const [name, id] of slices) for (const d of D) for (const elaborate of [false, true])
   await compare(`${name} --from ${id} -d ${d}${elaborate ? ' +elab' : ''}`, 'slice', { proof: `${name}.alethe`, problem: `${name}.smt2`, from: id, d, elaborate });
 
-// lia_generic needs an external SMT solver (--smt-solver) to be elaborated, which neither the app nor wasm has:
-// both leave the step as a hole ("holey", warning on stderr). Same result as native, listed to document it.
+// lia_generic needs an external SMT solver (--smt-solver) to be elaborated. The wasm build cannot run one, so both sides
+// are run without it and must agree (a hole, "holey", warning on stderr). The bridge does pass its cvc5; that native
+// behaviour is shown below the table for reference, it has no wasm counterpart.
 writeFileSync(join(dir, 'lg.smt2'), ['(set-logic QF_LIA)', '(declare-const x Int)', '(assert (> x 5))', '(assert (< x 3))', '(check-sat)', ''].join('\n'));
 writeFileSync(
   join(dir, 'lg.alethe'),
   ['(assume a0 (> x 5))', '(assume a1 (< x 3))', '(step t1 (cl (not (> x 5)) (not (< x 3))) :rule lia_generic)', '(step t2 (cl) :rule resolution :premises (t1 a0 a1))', ''].join('\n'),
 );
 for (const cmd of ['check', 'elaborate']) await compare('lia_generic (synthetic)', cmd, { dir, proof: 'lg.alethe', problem: 'lg.smt2' });
+// A real veriT 2026.05 proof with a lia_generic step; wasm and native agree (hole) without a solver
+writeFileSync(join(dir, 'vl.smt2'), `(set-logic QF_LIA)
+(declare-fun x () Int)
+(declare-fun y () Int)
+(assert (and (> (+ (* 2 x) (* 3 y)) 5) (< (+ (* 2 x) (* 3 y)) 7) (= x (* 3 y)) ))
+(check-sat)
+`);
+writeFileSync(join(dir, 'vl.alethe'), `(assume h1 (! (and (! (> (! (+ (* 2 x) (! (* 3 y) :named @p_2)) :named @p_1) 5) :named @p_3) (! (< @p_1 7) :named @p_6) (! (= x @p_2) :named @p_7)) :named @p_4))
+(step t2 (cl (= @p_3 (! (not (! (<= @p_1 5) :named @p_15)) :named @p_5))) :rule comp_simplify)
+(step t3 (cl (! (= @p_4 (! (and @p_5 @p_6 @p_7) :named @p_9)) :named @p_8)) :rule cong :premises (t2))
+(step t4 (cl (not @p_8) (not @p_4) @p_9) :rule equiv_pos2)
+(step t5 (cl @p_9) :rule th_resolution :premises (h1 t3 t4))
+(step t6 (cl (= @p_7 (! (and (! (<= x @p_2) :named @p_13) (! (<= @p_2 x) :named @p_14)) :named @p_10))) :rule la_rw_eq)
+(step t7 (cl (! (= @p_9 (! (and @p_5 @p_6 @p_10) :named @p_12)) :named @p_11)) :rule cong :premises (t6))
+(step t8 (cl (not @p_11) (not @p_9) @p_12) :rule equiv_pos2)
+(step t9 (cl @p_12) :rule th_resolution :premises (t5 t7 t8))
+(step t10 (cl @p_5) :rule and :premises (t9) :args (0))
+(step t11 (cl @p_6) :rule and :premises (t9) :args (1))
+(step t12 (cl @p_10) :rule and :premises (t9) :args (2))
+(step t13 (cl @p_13) :rule and :premises (t12) :args (0))
+(step t14 (cl @p_14) :rule and :premises (t12) :args (1))
+(step t15 (cl @p_15 (not @p_13) (not @p_6) (not @p_14)) :rule lia_generic)
+(step t16 (cl) :rule resolution :premises (t15 t10 t11 t13 t14))
+`);
+for (const cmd of ['check', 'elaborate']) await compare('lia_generic (real veriT proof)', cmd, { dir, proof: 'vl.alethe', problem: 'vl.smt2' });
+// Native only, informational: what the bridge does (server-side cvc5 through --smt-solver; flags as in bridge/src/args.ts).
+if (spawnSync('cvc5', ['--version']).status === 0) {
+  const smt = 'cvc5 --lang=smt2 --proof-format-mode=alethe --proof-granularity=theory-rewrite --proof-alethe-res-pivots --proof-elim-subtypes --print-arith-lit-token --tlimit=60000';
+  for (const f of ['lg', 'vl']) {
+    const r = native(argv('elaborate', [join(dir, `${f}.alethe`), join(dir, `${f}.smt2`)], null).concat(['--smt-solver', smt]));
+    console.log(`INFO      native + cvc5 --smt-solver (${f}): exit ${r.code}, lia_generic ${/:rule lia_generic/.test(r.stdout) ? 'still a hole' : 'replaced by the cvc5 proof'}`);
+  }
+}
 
 // Deeply nested terms stress the recursive parser. Informational, not counted: the wasm recursion limit is the
 // engine's call stack (about 1 MB in V8, not the 8 MB emscripten stack), so wasm gives up at a lower depth than native.

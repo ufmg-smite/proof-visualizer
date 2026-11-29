@@ -2,6 +2,8 @@
 // bridge/src/parse.ts (the bridge is a separate Node package and cannot import from the frontend);
 // carcaraCli.test.ts pins the same behaviour as the bridge unit tests.
 
+import type { SmtSolverStatus } from './types';
+
 export type CarcaraCommand = 'check' | 'elaborate' | 'slice';
 
 /** Default options; a user flag with the same name replaces the default. */
@@ -77,10 +79,29 @@ export function looksLikeProblem(text: string): boolean {
     return /\(check-sat\)/.test(text) && !/\(step\s/.test(text);
 }
 
-/** Steps whose elaboration or checking needs an external solver, which cannot run in the browser. */
+/** Steps whose elaboration needs an external SMT solver (Carcara's `--smt-solver`). */
 export function needsExternalTool(proof: string): boolean {
     return /:rule\s+lia_generic\b/.test(proof);
 }
 
+/** In-browser Carcara: no process can be spawned, and the in-browser cvc5 cannot be called from inside Carcara. */
 export const EXTERNAL_TOOL_NOTE =
-    'lia_generic steps stay as holes: checking or elaborating them needs an external SMT solver, which cannot run in the browser.';
+    'lia_generic steps stay as holes: Carcara needs an SMT solver (cvc5) to elaborate them, which the in-browser build cannot run. Use the local bridge (Carcara backend: bridge) to elaborate them.';
+
+export const BRIDGE_NO_SMT_SOLVER_NOTE =
+    'lia_generic steps stay as holes: the bridge has no cvc5 for Carcara (set tools.carcara.smtSolver or tools.cvc5 in the bridge config).';
+
+export const BRIDGE_SMT_SOLVER_FAILED_NOTE =
+    "lia_generic steps stay as holes: the bridge's cvc5 could not elaborate them (see the log for the solver error).";
+
+/** What could not be done for a proof on this backend, or undefined. `smtSolver` is the bridge's report for elaboration. */
+export function externalToolNote(
+    backend: 'wasm' | 'bridge',
+    proof: string,
+    smtSolver?: SmtSolverStatus | null,
+): string | undefined {
+    if (backend === 'wasm') return needsExternalTool(proof) ? EXTERNAL_TOOL_NOTE : undefined;
+    if (smtSolver === 'unavailable') return BRIDGE_NO_SMT_SOLVER_NOTE;
+    if (smtSolver === 'failed') return BRIDGE_SMT_SOLVER_FAILED_NOTE;
+    return undefined;
+}

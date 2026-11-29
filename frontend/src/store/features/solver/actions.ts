@@ -3,15 +3,14 @@ import type { ThunkDispatch } from '@reduxjs/toolkit';
 import type { AppThunk, RootState } from '../../store';
 import { AletheSpliceError, parseAlethe, printAlethe, pruneUnreachable, spliceElaboratedSlice } from '../../../alethe';
 import {
-    EXTERNAL_TOOL_NOTE,
     carcaraCheck,
     carcaraCheckWasm,
     carcaraElaborate,
     carcaraElaborateWasm,
     carcaraSlice,
     carcaraSliceWasm,
+    externalToolNote,
     isCarcaraWasmAvailable,
-    needsExternalTool,
     runSolver,
 } from '../../../solvers';
 import type {
@@ -22,6 +21,7 @@ import type {
     CarcaraElaborateResponse,
     CarcaraSliceRequest,
     CarcaraSliceResponse,
+    SmtSolverStatus,
     SolverId,
 } from '../../../solvers';
 import { setBusy, setSpinner } from '../externalCmd/externalCmd';
@@ -183,9 +183,9 @@ async function carcaraClient(dispatch: Dispatch, state: RootState): Promise<Carc
     return CLIENTS[chosen ?? (wasmOk ? 'wasm' : 'bridge')];
 }
 
-// Appended to results that the browser build could not fully process
-const limitsNote = (client: CarcaraClient, proof: string): string | undefined =>
-    client.backend === 'wasm' && needsExternalTool(proof) ? EXTERNAL_TOOL_NOTE : undefined;
+// Appended to results that could not be fully processed: lia_generic needs cvc5, which only the bridge can give Carcara
+const limitsNote = (client: CarcaraClient, proof: string, res?: { smtSolver?: SmtSolverStatus | null }) =>
+    externalToolNote(client.backend, proof, res?.smtSolver);
 
 const SOLVER_NAMES: Record<SolverId, string> = { cvc5: 'cvc5', verit: 'veriT' };
 
@@ -316,7 +316,7 @@ export const elaborateProofAction = (): AppThunk<Promise<ActionResult>> => async
         replaceProof({ name: `${baseName(state.file.name)}.elab.alethe`, text: res.proof, smt: ctx.problem }),
     );
     if (!loaded.ok) return fail(dispatch, loaded.error);
-    const note = limitsNote(client, ctx.proof);
+    const note = limitsNote(client, ctx.proof, res);
     dispatch(
         toast(
             note ? 'warning' : 'success',
@@ -347,7 +347,7 @@ export const elaborateSliceAction =
         );
         if (!run.ok) return failBusy(dispatch, 'Slice elaboration', run);
         const res = run.value;
-        const note = limitsNote(client, res.slicedProof ?? ctx.proof);
+        const note = limitsNote(client, res.slicedProof ?? ctx.proof, res);
         if (!res.elaboratedProof) {
             return fail(
                 dispatch,
