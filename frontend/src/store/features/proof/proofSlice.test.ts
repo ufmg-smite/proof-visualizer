@@ -8,6 +8,8 @@ import proofReducer, {
     unfoldNextNode,
     highlightSteps,
     undo,
+    selectNodes,
+    hideNodes,
     selectProof,
 } from './proofSlice';
 import { sliceNodesCluster } from './auxi';
@@ -191,10 +193,103 @@ describe('proof reducer', () => {
             expect(Object.keys(end.visualInfo).length).toBe(end.proof.length);
         });
 
-        it('does not crash on undo', () => {
-            const state = load('euf.alethe');
-            const next = proofReducer(state, unfoldNextNode(state.proof.length));
-            expect(() => proofReducer(next, undo())).not.toThrow();
+        // Everything undo has to bring back
+        const observe = (state: ProofState) => ({
+            hiddenNodes: state.hiddenNodes,
+            isHidden: state.proof.map((n) => n.isHidden),
+            visualInfo: state.visualInfo,
+            nodesSelected: state.nodesSelected,
+            visible: selectProof(asRoot(state)),
+        });
+
+        // Unfolds the pi at `index` up to `maxSteps` times, then undoes every step checking each previous state
+        const unfoldThenUndo = (initial: ProofState, index: number, maxSteps: number) => {
+            const states = [initial];
+            const pending = new Set(initial.hiddenNodes[index]);
+            let clusterSteps = 0;
+            let plainSteps = 0;
+            while (states.length <= maxSteps) {
+                const prev = states[states.length - 1];
+                const at = prev.hiddenNodes.findIndex((arr) => arr.some((id) => pending.has(id)));
+                if (at === -1) break;
+                const next = proofReducer(prev, unfoldNextNode(prev.proof.length + at));
+                // The cluster branch keeps part of the pi folded
+                if (next.hiddenNodes.some((arr) => arr.some((id) => prev.hiddenNodes[at].includes(id)))) clusterSteps++;
+                else plainSteps++;
+                states.push(next);
+            }
+            let state = states[states.length - 1];
+            for (let i = states.length - 2; i >= 0; i--) {
+                state = proofReducer(state, undo());
+                expect(observe(state)).toEqual(observe(states[i]));
+            }
+            return { steps: states.length - 1, clusterSteps, plainSteps };
+        };
+
+        it.each(['euf.alethe', 'q.alethe', 'sko.alethe', 'lia.alethe'])(
+            'undo restores the previous state (%s)',
+            (name) => {
+                // Some nodes selected, to check the selection comes back too
+                const state = proofReducer(load(name), selectNodes([1, 2]));
+                expect(state.nodesSelected.length).toBe(2);
+                const count = state.hiddenNodes.length;
+                new Set([0, Math.floor(count / 2), count - 1]).forEach((index) => {
+                    // One step, then several
+                    expect(unfoldThenUndo(state, index, 1).steps).toBe(1);
+                    unfoldThenUndo(state, index, 15);
+                });
+            },
+        );
+
+        it('undoes both the cluster and the plain branch', () => {
+            let clusterSteps = 0;
+            let plainSteps = 0;
+            ['euf.alethe', 'q.alethe', 'sko.alethe'].forEach((name) => {
+                const state = load(name);
+                state.hiddenNodes.forEach((_, index) => {
+                    const r = unfoldThenUndo(state, index, 15);
+                    clusterSteps += r.clusterSteps;
+                    plainSteps += r.plainSteps;
+                });
+            });
+            expect(clusterSteps).toBeGreaterThan(0);
+            expect(plainSteps).toBeGreaterThan(0);
+        });
+
+        it('undoes a step on a manually folded pi', () => {
+            const full = proofReducer(load('euf.alethe'), applyView('full'));
+            const big = full.proof.reduce((best, n) => (n.id >= 5 && n.descendants > best.descendants ? n : best));
+            const folded = proofReducer(full, foldAllDescendants(big.id));
+            unfoldThenUndo(folded, 0, 15);
+        });
+    });
+
+    describe('undo of the other pi operations', () => {
+        const observe = (state: ProofState) => ({
+            hiddenNodes: state.hiddenNodes,
+            isHidden: state.proof.map((n) => n.isHidden),
+            colors: Object.values(state.visualInfo).map((v) => v.color),
+            keys: Object.keys(state.visualInfo),
+            visible: selectProof(asRoot(state)).map((n) => n.id),
+        });
+
+        it.each(['euf.alethe', 'q.alethe', 'sko.alethe', 'lia.alethe'])('unfoldNodes (%s)', (name) => {
+            const state = load(name);
+            state.hiddenNodes.forEach((_, index) => {
+                const next = proofReducer(state, unfoldNodes(state.proof.length + index));
+                expect(observe(proofReducer(next, undo()))).toEqual(observe(state));
+            });
+        });
+
+        it('foldAllDescendants and hideNodes', () => {
+            const full = proofReducer(load('euf.alethe'), applyView('full'));
+            const big = full.proof.reduce((best, n) => (n.id >= 5 && n.descendants > best.descendants ? n : best));
+            const folded = proofReducer(full, foldAllDescendants(big.id));
+            expect(observe(proofReducer(folded, undo()))).toEqual(observe(full));
+
+            const hidden = proofReducer(proofReducer(full, selectNodes([3, 4, 5, 6])), hideNodes());
+            expect(hidden.hiddenNodes.length).toBeGreaterThan(0);
+            expect(observe(proofReducer(hidden, undo()))).toEqual(observe(full));
         });
     });
 

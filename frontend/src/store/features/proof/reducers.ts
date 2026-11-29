@@ -1,4 +1,4 @@
-import { FoldUndo, HideUndo, UnfoldUndo } from './../../../interfaces/undoClasses';
+import { FoldUndo, HideUndo, UnfoldNextUndo, UnfoldUndo } from './../../../interfaces/undoClasses';
 import { Draft, PayloadAction } from '@reduxjs/toolkit';
 import { descendants, findNodesClusters, sliceNodesCluster, extractTheoryLemmas } from './auxi';
 import type { ProcessPayload } from './alethe';
@@ -249,17 +249,16 @@ function unfoldNextNode(state: Draft<ProofState>, action: PayloadAction<number>)
     const size = state.proof.length + state.hiddenNodes.length;
     const color = state.visualInfo[pi].color;
 
-    // Save all the positions
-    const pos: { id: number; x: number; y: number }[] = [];
-    for (let id = 0; id < size; id++) {
-        pos.push({ id: id, x: state.visualInfo[id].x, y: state.visualInfo[id].y });
-    }
+    // Snapshot of everything this step changes (small plain data), so undo restores it exactly
+    const snapshot = new UnfoldNextUndo(
+        state.hiddenNodes.map((arr) => [...arr]),
+        state.hiddenNodes.flatMap((arr) => arr.map((id) => ({ id, pi: state.proof[id].isHidden }))),
+        Object.fromEntries(Object.entries(state.visualInfo).map(([id, info]) => [id, { ...info }])),
+        [...state.nodesSelected],
+    );
 
     // Shows a node with the pi color (a manually folded pi keeps the nodes' own colors)
-    const colors: { id: number; color: string }[] = [];
     const reveal = (id: number): void => {
-        // Save the hidden node color
-        colors.push({ id: id, color: state.visualInfo[id].color });
         // Signalize node is unhided
         state.proof[id].isHidden = undefined;
         state.visualInfo[id] = {
@@ -309,10 +308,7 @@ function unfoldNextNode(state: Draft<ProofState>, action: PayloadAction<number>)
         hiddenArray.forEach((id) => (state.proof[id].isHidden = state.proof.length + i));
     });
 
-    // The pi node must be the last color entry (see undo)
-    colors.push({ id: pi, color: color });
-    // Add undo action
-    addUndo(new UnfoldUndo(hiddens, pos, colors));
+    addUndo(snapshot);
     // Unselect all the nodes
     unselectNodes(state, { payload: { nodes: state.nodesSelected, cleanAll: true }, type: 'string' });
 }
@@ -567,6 +563,16 @@ function undo(state: Draft<ProofState>, action: PayloadAction<void>): void {
                     state.visualInfo[id].x = x;
                     state.visualInfo[id].y = y;
                 });
+            } else if (name === 'UnfoldNextUndo') {
+                const snap = topUndo as UnfoldNextUndo;
+                // The step only touched the nodes of the old pi nodes
+                state.hiddenNodes.forEach((arr) => arr.forEach((id) => (state.proof[id].isHidden = undefined)));
+                snap.isHidden.forEach(({ id, pi }) => (state.proof[id].isHidden = pi));
+                state.hiddenNodes = snap.hiddenNodes.map((arr) => [...arr]);
+                state.visualInfo = Object.fromEntries(
+                    Object.entries(snap.visualInfo).map(([id, info]) => [id, { ...info }]),
+                );
+                state.nodesSelected = [...snap.nodesSelected];
             } else if (name === 'UnfoldUndo') {
                 const { positions, colors } = topUndo as UnfoldUndo;
                 let i;

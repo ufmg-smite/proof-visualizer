@@ -127,7 +127,7 @@ const VisualizerStage: React.FC<VisualizerStageProps> = ({ disableExternalDrawer
 
     return (
         <div onContextMenu={(e) => e.preventDefault()}>
-            {proof.length > 1 && (
+            {proof.length > 0 && (
                 <>
                     <ComponentLegend floating />
                     {style === 'graph' ? (

@@ -25,6 +25,7 @@ export const loadProof =
 
             const source = session ? session.alethe : text;
             const { nodes, letMap } = prepareProof(source);
+            if (!nodes.length) throw new Error('The proof is empty: it has no assume or step commands.');
             if (session && !sessionFits(session, nodes.length)) {
                 throw new Error('Invalid session file: the saved view does not match the proof.');
             }

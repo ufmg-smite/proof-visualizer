@@ -143,7 +143,13 @@ export function buildProofGraph(proof: AletheProof): ProofGraph {
     const byStepId = new Map<string, number>();
     const postorder: number[] = [];
 
-    if (index.root !== null) {
+    // A proof without steps is its last top-level assume (a one-node proof)
+    let rootId = index.root;
+    if (rootId === null) {
+        for (const cmd of proof.commands) if (cmd.kind === 'assume' && cmd.anchor === null) rootId = cmd.id;
+    }
+
+    if (rootId !== null) {
         const childStepIds: string[][] = [];
         const make = (stepId: string): number => {
             const cmd = index.byId.get(stepId) as ProofNode;
@@ -168,7 +174,7 @@ export function buildProofGraph(proof: AletheProof): ProofGraph {
             return id;
         };
         // Iterative DFS: ids in preorder, children in premise order.
-        const stack: number[] = [make(index.root)];
+        const stack: number[] = [make(rootId)];
         const next: number[] = [0];
         while (stack.length > 0) {
             const v = stack[stack.length - 1];

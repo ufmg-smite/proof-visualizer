@@ -58,6 +58,37 @@ describe('loadProof', () => {
         expect(store.getState().proof.proof.length).toBe(3);
     });
 
+    it('loads a proof with a single step', () => {
+        const store = makeStore();
+        const result = store.dispatch(loadProof({ name: 'one.alethe', text: '(step t0 (cl) :rule hole)' }));
+        expect(result).toEqual({ ok: true });
+        const { proof } = store.getState().proof;
+        expect(proof.length).toBe(1);
+        expect(proof[0].parents).toEqual([]);
+        expect(proof[0].children).toEqual([]);
+        expect(selectProof(store.getState()).length).toBe(1);
+        expect(store.getState().proof.hiddenNodes).toEqual([]);
+    });
+
+    it('loads a proof with a single assume', () => {
+        const store = makeStore();
+        const result = store.dispatch(loadProof({ name: 'one.alethe', text: '(assume a0 false)' }));
+        expect(result).toEqual({ ok: true });
+        const { proof } = store.getState().proof;
+        expect(proof.map((n) => n.stepId)).toEqual(['a0']);
+        expect(selectProof(store.getState()).length).toBe(1);
+    });
+
+    it('rejects an empty proof with a clear error', () => {
+        ['', '(set-logic QF_UF)', '(anchor :step t1)'].forEach((text) => {
+            const store = makeStore();
+            const result = store.dispatch(loadProof({ name: 'empty.alethe', text }));
+            expect(result.ok).toBe(false);
+            if (!result.ok) expect(result.error).not.toMatch(/undefined|children/);
+            expect(store.getState().proof.proof).toEqual([]);
+        });
+    });
+
     it('reports parse errors with line and column', () => {
         const store = makeStore();
         const result = store.dispatch(loadProof({ name: 'bad.alethe', text: '(assume a0 a)\n(step t0 (cl' }));
