@@ -8,14 +8,17 @@ import {
     buildCarcaraArgs,
     buildSolverArgs,
     CARCARA_DEFAULT_ARGS,
+    carcaraSmtSolverValue,
     CVC5_DEFAULT_ARGS,
     validateUserArgs,
     VERIT_DEFAULT_ARGS,
 } from './args.ts';
+import { resolveSmtSolver } from './config.ts';
 import { isHostAllowed, isOriginAllowed } from './origin.ts';
 import {
     looksLikeProblem,
     parseCheckOutput,
+    needsSmtSolver,
     parseElaborateOutput,
     splitSolverOutput,
 } from './parse.ts';
@@ -25,6 +28,8 @@ import { HttpError } from './types.ts';
 import type { BridgeConfig, ToolConfig, ToolName } from './types.ts';
 
 const HEALTH_TTL_MS = 60_000;
+
+type SmtSolverStatus = 'unneeded' | 'unavailable' | 'used' | 'failed';
 
 interface ReqCtx {
     tool?: string;
@@ -114,7 +119,7 @@ export function createBridge(config: BridgeConfig, version = '0.0.0'): Server {
         body: Body,
         positional: string[],
         user: string[],
-        opts: { rare: boolean },
+        opts: { rare: boolean; smtSolver?: string },
     ): Promise<string[]> {
         const global = ['--no-color', ...(cmd === 'check' ? [] : ['--no-print-with-sharing'])];
         const extra: string[] = [];
@@ -127,6 +132,7 @@ export function createBridge(config: BridgeConfig, version = '0.0.0'): Server {
             }
             if (rare) extra.push('--rare-file', toolPath(tool, rare));
         }
+        if (opts.smtSolver) extra.push('--smt-solver', opts.smtSolver);
         const defaults = tool.defaultArgs ?? CARCARA_DEFAULT_ARGS;
         return [...global, cmd, ...positional, ...extra, ...buildCarcaraArgs(defaults, user)];
     }
@@ -141,7 +147,7 @@ export function createBridge(config: BridgeConfig, version = '0.0.0'): Server {
     }
 
     async function probeHealth() {
-        const tools: Record<string, { path: string; version: string; rareFile?: string | null } | null> = {};
+        const tools: Record<string, { path: string; version: string; rareFile?: string | null; smtSolver?: string | null } | null> = {};
         await Promise.all(
             (['cvc5', 'verit', 'carcara'] as ToolName[]).map(async (name) => {
                 const tool = config.tools[name];
@@ -152,7 +158,11 @@ export function createBridge(config: BridgeConfig, version = '0.0.0'): Server {
                     if (r.exitCode !== 0) return;
                     const line = (r.stdout.trim() || r.stderr.trim()).split(/\r?\n/)[0] ?? '';
                     tools[name] = { path: [tool.command, ...tool.args].join(' '), version: line };
-                    if (name === 'carcara') tools[name].rareFile = tool.rareFile ? path.basename(tool.rareFile) : null;
+                    if (name === 'carcara') {
+                        tools[name].rareFile = tool.rareFile ? path.basename(tool.rareFile) : null;
+                        // The cvc5 command Carcara gets as --smt-solver (lia_generic elaboration), or null
+                        tools[name].smtSolver = resolveSmtSolver(config.tools)?.command ?? null;
+                    }
                 } catch {
                     // not runnable: reported as null
                 }
@@ -215,6 +225,27 @@ export function createBridge(config: BridgeConfig, version = '0.0.0'): Server {
         });
     }
 
+    // Elaborates with the server-configured cvc5 (`--smt-solver`) when the proof has `lia_generic` steps. The solver also
+    // elaborates `all_simplify` / `rare_rewrite` steps and fails on holey solver proofs, so a failed run is retried without it.
+    async function elaborateWithSolver(
+        tool: ToolConfig,
+        dir: string,
+        body: Body,
+        proofText: string,
+        positional: string[],
+        user: string[],
+        timeoutMs: number,
+    ): Promise<{ r: RunResult; smtSolver: SmtSolverStatus }> {
+        if (!needsSmtSolver(proofText)) return { r: await run(tool, await carcaraArgv('elaborate', tool, dir, body, positional, user, { rare: true }), dir, timeoutMs), smtSolver: 'unneeded' };
+        const solver = resolveSmtSolver(config.tools);
+        if (!solver) return { r: await run(tool, await carcaraArgv('elaborate', tool, dir, body, positional, user, { rare: true }), dir, timeoutMs), smtSolver: 'unavailable' };
+        const smt = carcaraSmtSolverValue(solver.command, solver.args);
+        const first = await run(tool, await carcaraArgv('elaborate', tool, dir, body, positional, user, { rare: true, smtSolver: smt }), dir, timeoutMs);
+        if (first.exitCode === 0 || first.timedOut) return { r: first, smtSolver: 'used' };
+        const second = await run(tool, await carcaraArgv('elaborate', tool, dir, body, positional, user, { rare: true }), dir, timeoutMs);
+        return { r: { ...second, stderr: `[with --smt-solver] ${first.stderr}\n${second.stderr}`, durationMs: first.durationMs + second.durationMs }, smtSolver: 'failed' };
+    }
+
     async function carcaraElaborate(body: Body, ctx: ReqCtx) {
         ctx.tool = 'carcara';
         const tool = getTool('carcara');
@@ -224,11 +255,11 @@ export function createBridge(config: BridgeConfig, version = '0.0.0'): Server {
         str(body, 'problem');
         return withJob(async (dir) => {
             const f = await writeProofAndProblem(dir, body);
-            const argv = await carcaraArgv('elaborate', tool, dir, body, [toolPath(tool, f.proofFile), toolPath(tool, f.problemFile)], user, { rare: true });
-            const r = await run(tool, argv, dir, timeoutMs);
+            const { r, smtSolver } = await elaborateWithSolver(tool, dir, body, str(body, 'proof'), [toolPath(tool, f.proofFile), toolPath(tool, f.problemFile)], user, timeoutMs);
             ctx.exitCode = r.exitCode;
             return {
                 proof: parseElaborateOutput(r.stdout, r.exitCode),
+                smtSolver,
                 stdout: r.stdout,
                 stderr: r.stderr,
                 exitCode: r.exitCode,
@@ -275,14 +306,15 @@ export function createBridge(config: BridgeConfig, version = '0.0.0'): Server {
 
             let result = { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut };
             let elaboratedProof: string | null = null;
+            let smtSolver: SmtSolverStatus | null = null;
             if (elaborate && slicedProof !== null && slicedProblem !== null) {
                 const pf = path.join(dir, 'sliced.alethe');
                 const pb = path.join(dir, 'sliced.smt2');
                 await writeFile(pf, slicedProof);
                 await writeFile(pb, slicedProblem);
-                const eargv = await carcaraArgv('elaborate', tool, dir, body, [toolPath(tool, pf), toolPath(tool, pb)], user, { rare: true });
-                const e = await run(tool, eargv, dir, timeoutMs);
+                const { r: e, smtSolver: smt } = await elaborateWithSolver(tool, dir, body, slicedProof, [toolPath(tool, pf), toolPath(tool, pb)], user, timeoutMs);
                 elaboratedProof = parseElaborateOutput(e.stdout, e.exitCode);
+                smtSolver = smt;
                 ctx.exitCode = e.exitCode;
                 result = {
                     stdout: r.stdout,
@@ -292,7 +324,7 @@ export function createBridge(config: BridgeConfig, version = '0.0.0'): Server {
                     timedOut: e.timedOut,
                 };
             }
-            return { slicedProof, slicedProblem, elaboratedProof, ...result };
+            return { slicedProof, slicedProblem, elaboratedProof, smtSolver, ...result };
         });
     }
 

@@ -60,6 +60,8 @@ Alternative on Windows without Docker, with veriT and Carcara inside WSL (temp p
 
 Use the absolute path inside WSL: a non-login `wsl carcara` often has no `~/.cargo/bin` on PATH.
 
+Carcara also takes `smtSolver` (cvc5 command for `lia_generic` elaboration, `null` to disable) and `smtSolverArgs`; see below.
+
 Other keys: `allowedOrigins`, `allowedHosts`, `maxConcurrent` (2), `defaultTimeoutMs` (60000), `maxTimeoutMs` (600000), `maxBodyBytes` (64 MB), `maxOutputBytes`.
 
 Windows note: `command` must be a real executable. `.cmd`/`.bat` files cannot be spawned without a shell (the bridge never uses one) and are rejected with an error. Use the `.exe`, or `wsl`.
@@ -78,6 +80,16 @@ Windows note: `command` must be a real executable. `.cmd`/`.bat` files cannot be
 - Refresh the bundled file: `npm run fetch:rare` (optionally `-- --ref <sha>`).
 - `/api/health` reports `rareFile` (basename or `null`) for Carcara.
 
+### `lia_generic` and the SMT solver (`--smt-solver`)
+
+Carcara can replace `lia_generic` steps (which it otherwise leaves as holes) by a cvc5 proof, but only in `elaborate` (`check` just reports `holey`; `sat_refutation` checking also needs `--sat-solver` and `--drat-checker`, which the bridge never passes). For each such step Carcara writes `(set-option :produce-proofs true)`, the problem prelude, the negated clause as assertions, `(check-sat) (get-proof) (exit)` to the solver's stdin, expects `unsat` on the first line and an Alethe proof after it, and splices that proof in as a subproof.
+
+- The bridge passes `--smt-solver "<cvc5> --lang=smt2 --proof-format-mode=alethe --proof-granularity=theory-rewrite --proof-alethe-res-pivots --proof-elim-subtypes --print-arith-lit-token --tlimit=60000"` to `elaborate` (and to the elaboration of `slice`) when the proof contains a `lia_generic` step. The value is built from the **server configuration only**; user `args` still may not contain `--smt-solver`, `--sat-solver` or `--drat-checker`.
+- Which cvc5: `tools.carcara.smtSolver` (a command without spaces; `null` disables it), else the `cvc5` tool when it is a plain executable (no wrapper `args`, no spaces in the path). In the Docker image that is `/usr/local/bin/cvc5` (from `CVC5_PATH`), so nothing needs configuring. With Carcara in WSL and cvc5 a Windows `.exe`, the path is converted to `/mnt/c/...`. `tools.carcara.smtSolverArgs` replaces the flags above (no spaces inside an argument).
+- The same option also makes Carcara elaborate `all_simplify` and `rare_rewrite` steps with cvc5, and it fails when that cvc5 proof contains holes. So when the run with the solver fails (exit code other than 0), the bridge runs the elaboration again without it. The responses carry `smtSolver`: `"used"`, `"failed"` (solver run failed, plain result returned; the first stderr is prefixed `[with --smt-solver]`), `"unavailable"` (needed but not configured) or `"unneeded"` (no `lia_generic`).
+- cvc5's own proof may keep `hole` steps for rewrites it cannot translate, so the elaborated proof can stay `holey`, but without the `lia_generic` steps. `dsl-rewrite` granularity is not usable here: Carcara checks the solver proof without RARE rules.
+- `/api/health` reports `smtSolver` (the command, or `null`) for Carcara.
+
 ### Default solver arguments
 
 | Tool  | Defaults                                                                                  | Enforced (always present) |
@@ -94,10 +106,10 @@ Every tool result also carries `timedOut: boolean`; on timeout the process is ki
 
 | Endpoint                         | Body                                                                          | Response                                                                    |
 | -------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `GET /api/health`                | -                                                                             | `{ version, tools: { cvc5, verit, carcara } }`, each `{ path, version }` or `null` (cached 60 s) |
+| `GET /api/health`                | -                                                                             | `{ version, tools: { cvc5, verit, carcara } }`, each `{ path, version }` or `null` (cached 60 s); Carcara also has `rareFile` and `smtSolver` |
 | `POST /api/solve`                | `{ solver: 'cvc5'\|'verit', problem, args?, timeoutMs? }`                     | `{ status, proof, stdout, stderr, exitCode, durationMs }`                   |
 | `POST /api/carcara/check`        | `{ proof, problem, rareFile?, args?, timeoutMs? }`                                       | `{ valid, holey, stdout, stderr, exitCode, durationMs }`                    |
-| `POST /api/carcara/elaborate`    | `{ proof, problem, rareFile?, args?, timeoutMs? }`                                       | `{ proof, stdout, stderr, exitCode, durationMs }`                           |
+| `POST /api/carcara/elaborate`    | `{ proof, problem, rareFile?, args?, timeoutMs? }`                                       | `{ proof, smtSolver, stdout, stderr, exitCode, durationMs }`                           |
 | `POST /api/carcara/slice`        | `{ proof, problem, from, maxDistance?, elaborate?, rareFile?, args?, timeoutMs? }`       | `{ slicedProof, slicedProblem, elaboratedProof, stdout, stderr, exitCode, durationMs }` |
 
 - `solve`: the first stdout line is the status (`unsat`/`sat`/`unknown`, otherwise `error`; `timeout` when killed). `proof` is the rest of stdout when unsat (CRLF normalized to LF), else `null`.
@@ -116,7 +128,7 @@ Every tool result also carries `timedOut: boolean`; on timeout the process is ki
 - User `args` deny list (HTTP 400):
     - cvc5: `-o`, `--output`, `--proof-format[-mode]`, `--dump-to`, `--regular-output-channel`, `--diagnostic-output-channel`, `--replay-log`, `--in`, and any bare (positional) argument.
     - veriT: `--proof` (only `-` is useful and it is enforced), `--output`, `--proof-stats`, `--proof-file-from-input`, and any bare argument.
-    - Carcara: `-x`, `--sat-ref-checker`, `--sat-solver`, `--drat-checker`, `--smt-solver` (all execute external programs), `--rare-file`, `--sliced-output`, `--from`, `-d`/`--max-distance`, `--eunoia-mech`.
+    - Carcara: `-x`, `--sat-ref-checker`, `--sat-solver`, `--drat-checker`, `--smt-solver` (all execute external programs; the bridge itself passes `--smt-solver` with the server-configured cvc5, see above), `--rare-file`, `--sliced-output`, `--from`, `-d`/`--max-distance`, `--eunoia-mech`.
 - If you set `HOST` to a non-loopback address, anyone who can reach the port can run your solvers; keep it on loopback or publish only on `127.0.0.1` (Docker).
 
 ## Carcara CLI facts used (from `src/bin/cli/main.rs` and `app.rs`)

@@ -1,5 +1,7 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { CARCARA_SMT_SOLVER_ARGS } from './args.ts';
+import { toWslPath } from './paths.ts';
 import { DEFAULT_HOSTS, DEFAULT_ORIGINS } from './origin.ts';
 import type { BridgeConfig, PathStyle, ToolConfig, ToolName } from './types.ts';
 
@@ -44,12 +46,18 @@ function parseTool(name: string, raw: unknown): ToolConfig {
         throw new Error(`config: tools.${name}.rareFile must be a string or null`);
     if (o.pathStyle !== undefined && o.pathStyle !== 'native' && o.pathStyle !== 'wsl')
         throw new Error(`config: tools.${name}.pathStyle must be "native" or "wsl"`);
+    if (o.smtSolver !== undefined && o.smtSolver !== null && (typeof o.smtSolver !== 'string' || !o.smtSolver || /\s/.test(o.smtSolver)))
+        throw new Error(`config: tools.${name}.smtSolver must be a command without spaces, or null`);
+    if (o.smtSolverArgs !== undefined && (!isStringArray(o.smtSolverArgs) || o.smtSolverArgs.some((a) => !a || /\s/.test(a))))
+        throw new Error(`config: tools.${name}.smtSolverArgs must be a string array without spaces inside an argument`);
     const tool: ToolConfig = {
         command: o.command,
         args: (o.args as string[] | undefined) ?? [],
         pathStyle: (o.pathStyle as PathStyle | undefined) ?? 'native',
     };
     if (o.defaultArgs) tool.defaultArgs = o.defaultArgs as string[];
+    if (o.smtSolver !== undefined) tool.smtSolver = o.smtSolver as string | null;
+    if (o.smtSolverArgs) tool.smtSolverArgs = o.smtSolverArgs as string[];
     if (o.rareFile !== undefined) tool.rareFile = o.rareFile === null || o.rareFile === '' ? null : path.resolve(BRIDGE_DIR, o.rareFile as string);
     return tool;
 }
@@ -77,6 +85,21 @@ export function findOnPath(
         }
     }
     return null;
+}
+
+// The SMT solver command Carcara gets as `--smt-solver`, from the server config only (never from a request): the
+// configured `smtSolver`, else the cvc5 tool when it is a plain executable. Null when unavailable or disabled.
+export function resolveSmtSolver(tools: BridgeConfig['tools']): { command: string; args: string[] } | null {
+    const carcara = tools.carcara;
+    if (!carcara || carcara.smtSolver === null) return null;
+    const args = carcara.smtSolverArgs ?? CARCARA_SMT_SOLVER_ARGS;
+    if (carcara.smtSolver !== undefined) return { command: carcara.smtSolver, args };
+    const cvc5 = tools.cvc5;
+    if (!cvc5 || cvc5.args.length > 0 || /\s/.test(cvc5.command)) return null;
+    // Carcara runs in WSL and cvc5 on Windows: WSL can start the .exe through its /mnt path
+    if (carcara.pathStyle === 'wsl' && cvc5.pathStyle === 'native') return { command: toWslPath(cvc5.command), args };
+    if (carcara.pathStyle === 'native' && cvc5.pathStyle === 'wsl') return null;
+    return { command: cvc5.command, args };
 }
 
 export interface LoadOptions {

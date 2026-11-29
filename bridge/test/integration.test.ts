@@ -41,7 +41,68 @@ async function start(config: BridgeConfig) {
 }
 
 const quiet = console.log;
+const LIA_PROOF = '(step t1 (cl (not (> x 5)) (not (< x 3))) :rule lia_generic)';
 const leftovers = () => readdirSync(tmpdir()).filter((n) => n.startsWith('pv-bridge-')).length;
+
+describe('bridge smt solver (fake Carcara)', () => {
+    let ctx: Awaited<ReturnType<typeof start>>;
+    const argvOf = async (path: string, proof: string, body: object = {}) =>
+        (await (await ctx.post(path, { proof, problem: '(check-sat)', ...body })).json()) as { stdout: string; stderr: string; proof: string | null; smtSolver: string | null };
+    before(async () => {
+        const c = baseConfig();
+        c.tools.carcara!.smtSolver = '/opt/cvc5';
+        ctx = await start(c);
+    });
+    after(() => ctx.close());
+
+    test('elaborate passes the configured solver for lia_generic, not for other proofs', async () => {
+        const j = await argvOf('/api/carcara/elaborate', ';args\n' + LIA_PROOF);
+        const argv = JSON.parse(j.stdout) as string[];
+        const i = argv.indexOf('--smt-solver');
+        assert.ok(i > 0);
+        assert.match(argv[i + 1]!, /^\/opt\/cvc5 --lang=smt2 --proof-format-mode=alethe /);
+        assert.equal(j.smtSolver, 'used');
+        const plain = await argvOf('/api/carcara/elaborate', ';args\n(step t1 (cl) :rule resolution)');
+        assert.ok(!(JSON.parse(plain.stdout) as string[]).includes('--smt-solver'));
+        assert.equal(plain.smtSolver, 'unneeded');
+    });
+
+    test('check never gets a solver; a user cannot supply one', async () => {
+        const j = await argvOf('/api/carcara/check', ';args\n' + LIA_PROOF);
+        assert.ok(!(JSON.parse(j.stdout) as string[]).includes('--smt-solver'));
+        for (const a of ['--smt-solver', '--smt-solver=/bin/sh'])
+            assert.equal((await ctx.post('/api/carcara/elaborate', { proof: LIA_PROOF, problem: 'y', args: [a] })).status, 400);
+    });
+
+    test('a failing solver run falls back to plain elaboration', async () => {
+        const j = await argvOf('/api/carcara/elaborate', ';smt-fails\n' + LIA_PROOF);
+        assert.equal(j.smtSolver, 'failed');
+        assert.ok(j.proof?.includes('lia_generic'));
+        assert.match(j.stderr, /inner proof/);
+    });
+
+    test('slice with elaborate reports the solver status', async () => {
+        const proof = '(assume a0 (> x 5))\n' + LIA_PROOF.replace('t1', 't2') + '\n';
+        const r = await ctx.post('/api/carcara/slice', { proof, problem: '(declare-fun x () Int)\n(check-sat)\n', from: 't2', elaborate: true });
+        const j = (await r.json()) as { smtSolver: string | null; elaboratedProof: string | null; stderr: string };
+        assert.equal(j.smtSolver, 'used', j.stderr);
+        assert.ok(j.elaboratedProof);
+    });
+
+    test('health reports the solver command; none without cvc5 or when disabled', async () => {
+        const h = async () => ((await (await fetch(ctx.base + '/api/health')).json()) as { tools: { carcara: { smtSolver: string | null } } }).tools.carcara.smtSolver;
+        assert.equal(await h(), '/opt/cvc5');
+        const off = await start(baseConfig());
+        try {
+            const j = (await (await fetch(off.base + '/api/health')).json()) as { tools: { carcara: { smtSolver: string | null } } };
+            assert.equal(j.tools.carcara.smtSolver, hasCvc5 ? CVC5 : null);
+            const r = await (await off.post('/api/carcara/elaborate', { proof: ';args\n' + LIA_PROOF, problem: 'y' })).json() as { smtSolver: string; stdout: string };
+            assert.equal(r.smtSolver, hasCvc5 ? 'used' : 'unavailable');
+        } finally {
+            await off.close();
+        }
+    });
+});
 
 describe('bridge', () => {
     let ctx: Awaited<ReturnType<typeof start>>;
@@ -348,6 +409,7 @@ describe(`real Carcara ${suite.name}`, { skip: suite.skip }, () => {
     before(async () => {
         const carcara = suite.carcara();
         const cfg = baseConfig({ tools: { carcara } });
+        if (hasCvc5) cfg.tools.cvc5 = { command: CVC5!, args: [], pathStyle: 'native' };
         cfg.tools.carcara!.rareFile = path.resolve(import.meta.dirname, '../rare/cvc5-rewrites.rare');
         ctx = await start(cfg);
     });
@@ -362,6 +424,68 @@ describe(`real Carcara ${suite.name}`, { skip: suite.skip }, () => {
     test('elaborate euf', async () => {
         const j = (await (await ctx.post('/api/carcara/elaborate', { proof: fx('euf.alethe'), problem: fx('euf.smt2') })).json()) as { proof: string | null; stderr: string };
         assert.ok(j.proof?.trimStart().startsWith('(assume'), j.stderr);
+    });
+
+    // Synthetic lia_generic proof: x > 5 and x < 3 cannot both hold
+    const liaProblem = '(set-logic QF_LIA)\n(declare-fun x () Int)\n(assert (> x 5))\n(assert (< x 3))\n(check-sat)\n';
+    const liaProof =
+        '(assume a0 (> x 5))\n(assume a1 (< x 3))\n(step t1 (cl (not (> x 5)) (not (< x 3))) :rule lia_generic)\n(step t2 (cl) :rule resolution :premises (a0 a1 t1))\n';
+
+    test('lia_generic is elaborated by the server-side cvc5', { skip: hasCvc5 ? false : 'set PV_TEST_CVC5' }, async () => {
+        const j = (await (await ctx.post('/api/carcara/elaborate', { proof: liaProof, problem: liaProblem })).json()) as { proof: string | null; smtSolver: string; stderr: string };
+        assert.equal(j.smtSolver, 'used', j.stderr);
+        assert.ok(j.proof, j.stderr);
+        assert.ok(!/:rule lia_generic/.test(j.proof!), 'lia_generic replaced by the cvc5 proof');
+        assert.match(j.proof!, /\(anchor :step t1\.t1\)/);
+        assert.match(j.proof!, /\(step t2 \(cl\) :rule resolution/);
+        // the elaborated proof checks (cvc5's own rewrite holes make it holey, not invalid)
+        const c = (await (await ctx.post('/api/carcara/check', { proof: j.proof, problem: liaProblem })).json()) as { valid: boolean; stderr: string };
+        assert.equal(c.valid, true, c.stderr);
+    });
+
+    // A real veriT 2026.05 proof (veriT --proof-with-sharing ... on this problem) with a lia_generic step
+    const veritLiaProblem = `(set-logic QF_LIA)
+(declare-fun x () Int)
+(declare-fun y () Int)
+(assert (and (> (+ (* 2 x) (* 3 y)) 5) (< (+ (* 2 x) (* 3 y)) 7) (= x (* 3 y)) ))
+(check-sat)
+`;
+    const veritLiaProof = `(assume h1 (! (and (! (> (! (+ (* 2 x) (! (* 3 y) :named @p_2)) :named @p_1) 5) :named @p_3) (! (< @p_1 7) :named @p_6) (! (= x @p_2) :named @p_7)) :named @p_4))
+(step t2 (cl (= @p_3 (! (not (! (<= @p_1 5) :named @p_15)) :named @p_5))) :rule comp_simplify)
+(step t3 (cl (! (= @p_4 (! (and @p_5 @p_6 @p_7) :named @p_9)) :named @p_8)) :rule cong :premises (t2))
+(step t4 (cl (not @p_8) (not @p_4) @p_9) :rule equiv_pos2)
+(step t5 (cl @p_9) :rule th_resolution :premises (h1 t3 t4))
+(step t6 (cl (= @p_7 (! (and (! (<= x @p_2) :named @p_13) (! (<= @p_2 x) :named @p_14)) :named @p_10))) :rule la_rw_eq)
+(step t7 (cl (! (= @p_9 (! (and @p_5 @p_6 @p_10) :named @p_12)) :named @p_11)) :rule cong :premises (t6))
+(step t8 (cl (not @p_11) (not @p_9) @p_12) :rule equiv_pos2)
+(step t9 (cl @p_12) :rule th_resolution :premises (t5 t7 t8))
+(step t10 (cl @p_5) :rule and :premises (t9) :args (0))
+(step t11 (cl @p_6) :rule and :premises (t9) :args (1))
+(step t12 (cl @p_10) :rule and :premises (t9) :args (2))
+(step t13 (cl @p_13) :rule and :premises (t12) :args (0))
+(step t14 (cl @p_14) :rule and :premises (t12) :args (1))
+(step t15 (cl @p_15 (not @p_13) (not @p_6) (not @p_14)) :rule lia_generic)
+(step t16 (cl) :rule resolution :premises (t15 t10 t11 t13 t14))
+`;
+
+    test('a real veriT lia_generic step is elaborated and the result checks', { skip: hasCvc5 ? false : 'set PV_TEST_CVC5' }, async () => {
+        const j = (await (await ctx.post('/api/carcara/elaborate', { proof: veritLiaProof, problem: veritLiaProblem })).json()) as { proof: string | null; smtSolver: string; stderr: string };
+        assert.equal(j.smtSolver, 'used', j.stderr);
+        assert.ok(j.proof && !/:rule lia_generic/.test(j.proof), j.stderr);
+        const c = (await (await ctx.post('/api/carcara/check', { proof: j.proof, problem: veritLiaProblem })).json()) as { valid: boolean; stderr: string };
+        assert.equal(c.valid, true, c.stderr);
+    });
+
+    test('lia_generic stays a hole when the solver is disabled', async () => {
+        const cfg = baseConfig({ tools: { carcara: { ...suite.carcara(), smtSolver: null } } });
+        const off = await start(cfg);
+        try {
+            const j = (await (await off.post('/api/carcara/elaborate', { proof: liaProof, problem: liaProblem })).json()) as { proof: string | null; smtSolver: string };
+            assert.equal(j.smtSolver, 'unavailable');
+            assert.match(j.proof ?? '', /:rule lia_generic/);
+        } finally {
+            await off.close();
+        }
     });
 
     test('slice lia from t28 with elaboration', async () => {

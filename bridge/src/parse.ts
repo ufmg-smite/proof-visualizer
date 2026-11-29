@@ -30,3 +30,8 @@ export function parseElaborateOutput(stdout: string, exitCode: number | null): s
 export function looksLikeProblem(text: string): boolean {
     return /\(check-sat\)/.test(text) && !/\(step\s/.test(text);
 }
+
+// Steps that Carcara can only elaborate with an external SMT solver.
+export function needsSmtSolver(proof: string): boolean {
+    return /:rule\s+lia_generic\b/.test(proof);
+}

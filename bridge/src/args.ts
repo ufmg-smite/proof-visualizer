@@ -47,6 +47,23 @@ export const VERIT_DEFAULT_ARGS = [
 
 export const CARCARA_DEFAULT_ARGS = ['--allow-int-real-subtyping'];
 
+// cvc5 flags for Carcara's `--smt-solver` (the problem comes on stdin and ends in `(get-proof)`). They follow Carcara's
+// scripts/solve.sh; `dsl-rewrite` is not usable because Carcara checks the solver proof without RARE rules.
+export const CARCARA_SMT_SOLVER_ARGS = [
+    '--lang=smt2',
+    '--proof-format-mode=alethe',
+    '--proof-granularity=theory-rewrite',
+    '--proof-alethe-res-pivots',
+    '--proof-elim-subtypes',
+    '--print-arith-lit-token',
+    '--tlimit=60000',
+];
+
+// Carcara splits the `--smt-solver` value on whitespace, so nothing in it may contain any.
+export function carcaraSmtSolverValue(command: string, args: string[]): string {
+    return [command, ...args].join(' ');
+}
+
 export class ArgError extends Error {}
 
 function flagName(arg: string): string {

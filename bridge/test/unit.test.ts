@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ArgError, buildCarcaraArgs, buildSolverArgs, CVC5_DEFAULT_ARGS, validateUserArgs, VERIT_DEFAULT_ARGS } from '../src/args.ts';
-import { loadConfig } from '../src/config.ts';
+import { ArgError, buildCarcaraArgs, CARCARA_SMT_SOLVER_ARGS, carcaraSmtSolverValue, buildSolverArgs, CVC5_DEFAULT_ARGS, validateUserArgs, VERIT_DEFAULT_ARGS } from '../src/args.ts';
+import { loadConfig, resolveSmtSolver } from '../src/config.ts';
 import { isHostAllowed, isOriginAllowed } from '../src/origin.ts';
-import { parseCheckOutput, parseElaborateOutput, splitSolverOutput } from '../src/parse.ts';
+import { needsSmtSolver, parseCheckOutput, parseElaborateOutput, splitSolverOutput } from '../src/parse.ts';
 import { toWslPath } from '../src/paths.ts';
 import { Semaphore } from '../src/run.ts';
 
@@ -156,4 +156,53 @@ test('config: rareFile can be disabled or relocated', () => {
     assert.equal(off.tools.carcara?.rareFile, null);
     const custom = loadConfig({ fileText: '{"tools":{"carcara":{"command":"c","rareFile":"x/y.rare"}}}', detect: false, env: {} });
     assert.match(custom.tools.carcara?.rareFile ?? '', /x[\\/]y\.rare$/);
+});
+
+const cfg = (tools: object) => loadConfig({ fileText: JSON.stringify({ tools }), detect: false, env: {} });
+
+test('smt solver: defaults to the cvc5 tool, with the fixed cvc5 flags', () => {
+    const s = resolveSmtSolver(cfg({ carcara: { command: 'carcara' }, cvc5: { command: '/usr/local/bin/cvc5' } }).tools);
+    assert.deepEqual(s, { command: '/usr/local/bin/cvc5', args: CARCARA_SMT_SOLVER_ARGS });
+    assert.equal(
+        carcaraSmtSolverValue(s!.command, s!.args),
+        '/usr/local/bin/cvc5 --lang=smt2 --proof-format-mode=alethe --proof-granularity=theory-rewrite --proof-alethe-res-pivots --proof-elim-subtypes --print-arith-lit-token --tlimit=60000',
+    );
+    assert.ok(CARCARA_SMT_SOLVER_ARGS.every((a) => !/\s/.test(a)));
+});
+
+test('smt solver: unavailable without carcara, cvc5, or when disabled; configurable', () => {
+    assert.equal(resolveSmtSolver(cfg({ cvc5: { command: 'cvc5' } }).tools), null);
+    assert.equal(resolveSmtSolver(cfg({ carcara: { command: 'carcara' } }).tools), null);
+    assert.equal(resolveSmtSolver(cfg({ carcara: { command: 'carcara', smtSolver: null }, cvc5: { command: 'cvc5' } }).tools), null);
+    // a cvc5 reached through a wrapper (args) or a path with spaces cannot be passed as one --smt-solver value
+    assert.equal(resolveSmtSolver(cfg({ carcara: { command: 'carcara' }, cvc5: { command: 'wsl', args: ['cvc5'] } }).tools), null);
+    assert.equal(resolveSmtSolver(cfg({ carcara: { command: 'carcara' }, cvc5: { command: '/a b/cvc5' } }).tools), null);
+    const custom = resolveSmtSolver(cfg({ carcara: { command: 'carcara', smtSolver: '/opt/cvc5', smtSolverArgs: ['--lang=smt2'] } }).tools);
+    assert.deepEqual(custom, { command: '/opt/cvc5', args: ['--lang=smt2'] });
+});
+
+test('smt solver: Windows cvc5 is passed to Carcara in WSL as a /mnt path', () => {
+    const s = resolveSmtSolver(
+        cfg({ carcara: { command: 'wsl', args: ['carcara'], pathStyle: 'wsl' }, cvc5: { command: 'C:\\tools\\cvc5.exe' } }).tools,
+    );
+    assert.equal(s?.command, '/mnt/c/tools/cvc5.exe');
+    // WSL cvc5 with a native Carcara: not reachable
+    assert.equal(resolveSmtSolver(cfg({ carcara: { command: 'carcara' }, cvc5: { command: 'cvc5', pathStyle: 'wsl' } }).tools), null);
+});
+
+test('smt solver: config validation', () => {
+    assert.throws(() => cfg({ carcara: { command: 'c', smtSolver: 'a b' } }), /smtSolver/);
+    assert.throws(() => cfg({ carcara: { command: 'c', smtSolverArgs: ['--a b'] } }), /smtSolverArgs/);
+    assert.throws(() => cfg({ carcara: { command: 'c', smtSolver: 3 } }), /smtSolver/);
+});
+
+test('smt solver: users still cannot pass it', () => {
+    for (const a of ['--smt-solver', '--smt-solver=/bin/sh', '--sat-solver=x', '--drat-checker=x'])
+        assert.throws(() => validateUserArgs('carcara', [a]), ArgError);
+});
+
+test('needsSmtSolver detects lia_generic steps only', () => {
+    assert.equal(needsSmtSolver('(step t1 (cl) :rule lia_generic)'), true);
+    assert.equal(needsSmtSolver('(step t1 (cl) :rule la_generic :args (1))'), false);
+    assert.equal(needsSmtSolver('(step lia_generic (cl) :rule hole)'), false);
 });

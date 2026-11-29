@@ -26,6 +26,11 @@ else if (cmd === 'check') {
     }
     console.log(proof.includes('(hole') || proof.includes(':rule hole') ? 'holey' : 'valid');
 } else if (cmd === 'elaborate') {
+    if (rest.includes('--smt-solver') && proof.includes(';smt-fails')) {
+        console.error('[ERROR] error in inner proof (fake)');
+        process.exit(1);
+    }
+    if (rest.includes('--smt-solver')) console.error('smt-solver: ' + rest[rest.indexOf('--smt-solver') + 1]);
     console.log(proof.includes(':rule hole') ? 'holey' : 'valid');
     console.log(proof.trimEnd().replace(/:rule resolution/g, ':rule th_resolution'));
 } else if (cmd === 'slice') {
