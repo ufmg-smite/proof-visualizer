@@ -1,6 +1,7 @@
 ; RARE rules used by cvc5 Alethe proofs (for Carcara --rare-file).
 ; Source: https://github.com/cvc5/cvc5/blob/c2887c45685d110bad3280ee74da3be3918eb74d/proofs/alethe/rewrites.eo
 ; License: BSD 3-Clause (cvc5). Refresh with: npm run fetch:rare
+; Local changes: ite-eq (t2 is @T0, not @T1) and or-not-refl (declares @T0, not T0), because Carcara rejects undeclared sort parameters.
 ; TODO this rule and the next three are not necessarily things we want to have as valid
 (declare-rare-rule arith-div-total-zero-real ((@T0 Type) (t1 @T0))
   :args (t1)
@@ -422,11 +423,11 @@
 
 ;;; used by Alethe's translation
 
-(declare-rare-rule ite-eq ((@T0 Type) (C Bool) (t1 @T0) (t2 @T1))
+(declare-rare-rule ite-eq ((@T0 Type) (C Bool) (t1 @T0) (t2 @T0))
   :args (C t1 t2)
   :conclusion (= (ite C (= (ite C t1 t2) t1) (= (ite C t1 t2) t2)) true))
 
-(declare-rare-rule or-not-refl ((T0 Type) (t @T0) (xs Bool :list))
+(declare-rare-rule or-not-refl ((@T0 Type) (t @T0) (xs Bool :list))
    :args (t xs)
    :conclusion (= (or (not (= t t)) xs) (or xs)))
 
