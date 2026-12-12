@@ -25,7 +25,8 @@ and get one, then explore it as an interactive graph and tables.
 Docker is the primary way to develop, test and run. You only need Docker with Compose v2 (on Windows: Docker inside WSL;
 run `make` from the WSL shell in the repo directory). Nothing else is installed on the host: Node, cvc5, veriT and
 Carcara all come from the images (`make dev`/`web`/`test` first build the veriT and Carcara wasm with `make verit-wasm`
-and `make carcara-wasm`; the first Carcara build takes a couple of minutes, repeats take seconds).
+and `make carcara-wasm`; the first Carcara build takes a couple of minutes, repeats take seconds; the Carcara one needs
+network access to fetch the pinned source).
 
 ```
 make dev     # bridge + Vite dev server with hot reload: http://localhost:3000 (bridge: http://localhost:4000)
@@ -43,7 +44,7 @@ make build   # build the bridge and web images
   The first `make dev` takes a while; file watching uses polling because inotify does not work through the bind mount.
 - A repo under `/mnt/c` works but is slower; cloning inside the WSL filesystem (`~/proof-visualizer`) is faster.
 - The bridge image pins cvc5 1.4.2, veriT 2026.05 and a Carcara commit, all checked in the Dockerfile
-  (see [`bridge/README.md`](bridge/README.md)).
+  (see [`bridge/README.md`](bridge/README.md)); the wasm build reads the same commit.
 
 ## Without Docker
 
@@ -90,10 +91,10 @@ Carcara only works through a local bridge.
 
 | Workflow | Runs on | What |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | pull requests, pushes to any other branch, manual, and as a called workflow | veriT and Carcara wasm builds (artifacts), then in parallel: frontend typecheck, eslint, tests (with the real wasm) and build; bridge tests against the real cvc5, veriT and native Carcara; a no-push build of the static Docker image |
-| `.github/workflows/pages.yml` | pushes to `main` / `improvements`, manual | calls `ci.yml`, then deploys that run's `github-pages` artifact. It never rebuilds, so the deployed site is the one that was tested. Pull requests never deploy |
+| `.github/workflows/ci.yml` | pull requests, pushes to any branch except `main`, manual, and as a called workflow | veriT and Carcara wasm builds (artifacts), then in parallel: frontend typecheck, eslint, tests (with the real wasm) and build; bridge tests against the real cvc5, veriT and native Carcara; a no-push build of the static Docker image |
+| `.github/workflows/pages.yml` | pushes to `main`, manual | calls `ci.yml`, then deploys that run's `github-pages` artifact. It never rebuilds, so the deployed site is the one that was tested. Pull requests never deploy |
 
-Pushes to `main` and `improvements` get their CI through `pages.yml` (running `ci.yml` as well would do the work twice).
+Pushes to `main` get their CI through `pages.yml` (running `ci.yml` as well would do the work twice).
 A manual run of `pages.yml` from any other branch runs CI but skips the deploy. `ci.yml` cancels a superseded run of the
 same ref; deploys are queued and never cancelled. Dependabot (`.github/dependabot.yml`) opens weekly grouped
 minor/patch updates for the pinned actions and for the `frontend/` and `bridge/` npm packages. Every action is pinned by
@@ -101,14 +102,15 @@ commit SHA; Dependabot keeps the SHAs current.
 
 Caching: each Docker build uses the GitHub Actions cache (`type=gha,mode=max`) under its own scope (`verit-wasm`,
 `carcara-wasm`, `bridge-test`, `web-image`), plus the npm cache. The native Carcara build in `bridge/Dockerfile` uses
-BuildKit cache mounts for cargo, but those are not exported to the gha cache. They do not need to be: the result of that
-`RUN` step is a normal layer, which `mode=max` stores, so a run with the same Dockerfile and `CARCARA_REV` skips the
-compile completely. Bumping `CARCARA_REV` (or the base image) rebuilds from scratch. Rough timings: cold, 10-20 minutes
+a BuildKit cache mount for the cargo registry, which is not exported to the gha cache. It does not need to be: the result
+of the `RUN` step is a normal layer, which `mode=max` stores, so a run with the same Dockerfile and `CARCARA_REV` skips the
+compile completely. Bumping `CARCARA_REV` (or the base image) rebuilds from scratch. The wasm build is Carcara's own
+`wasm/Dockerfile`, fetched as a Git build context at the same `CARCARA_REV`. Rough timings: cold, 10-20 minutes
 (the Rust and GMP builds dominate); warm, 3-5 minutes. Caches written on a pull request are visible only to that PR,
 so the first PR run after a cache eviction is cold.
 
-To deploy from a fork: Settings > Pages > Source: "GitHub Actions". Then Settings > Environments > `github-pages` >
-Deployment branches: allow `main` and `improvements` (selected branches), or the deploy job is rejected. No workflow
+To enable deployment: Settings > Pages > Source: "GitHub Actions". Then Settings > Environments > `github-pages` >
+Deployment branches: allow `main` (selected branches), or the deploy job is rejected. No workflow
 edits are needed, and nothing in them depends on the repository name (`base: './'`).
 
 ## Architecture
@@ -119,7 +121,7 @@ frontend/
                    proof graph, component inference, splicing of elaborated slices
   src/solvers/     cvc5, veriT and Carcara wasm workers, bridge HTTP client, solver output parsing
 wasm/verit/        Docker build of veriT 2026.05 for WebAssembly (see wasm/verit/README.md)
-wasm/carcara/      Docker build of Carcara for WebAssembly (see wasm/carcara/README.md)
+wasm/carcara/      notes and test scripts for Carcara's own wasm build (see wasm/carcara/README.md)
   src/store/       Redux Toolkit store (proof, graph view, solver state, ...)
   src/components/  React UI (Blueprint): canvas (react-konva), drawers, dialogs, Carcara dialogs
   scripts/         fetch-cvc5.mjs, fetch-verit.mjs, fetch-carcara.mjs
@@ -162,10 +164,12 @@ writes `verit.js`, `verit.wasm` and the licence texts to `wasm/verit/dist/`).
 
 ### Carcara
 
-Carcara is built to WebAssembly by [`wasm/carcara/`](wasm/carcara/README.md) (emscripten + GMP + Rust, in Docker;
-`make carcara-wasm` writes `carcara.js`, `carcara.wasm` and the licence texts to `wasm/carcara/dist/`). The approach is
-from [netolcc06/carcara-wasm](https://github.com/netolcc06/carcara-wasm) and
-[ufmg-smite/carcara#149](https://github.com/ufmg-smite/carcara/issues/149); the commit is the same as the bridge's.
+Carcara is built to WebAssembly with Carcara's own recipe (`wasm/Dockerfile` in its repository, added by
+[ufmg-smite/carcara#151](https://github.com/ufmg-smite/carcara/pull/151), after
+[#149](https://github.com/ufmg-smite/carcara/issues/149); emscripten + GMP + Rust, in Docker). `make carcara-wasm` builds
+it from the Git URL of the commit pinned as `CARCARA_REV` in `bridge/Dockerfile` (so the browser and the bridge run the
+same Carcara) and writes `carcara.js`, `carcara.wasm` and the licence texts to `wasm/carcara/dist/`. This repository
+carries no patches; [`wasm/carcara/`](wasm/carcara/README.md) holds the notes, measurements and test scripts.
 
 - `scripts/fetch-carcara.mjs` (run by `predev` and `prebuild`) copies the build to `frontend/public/carcara/`, together
   with `bridge/rare/cvc5-rewrites.rare`, which is the default RARE file in the browser (as it is on the bridge, so it
