@@ -1,0 +1,41 @@
+# CD: deploys to GitHub Pages the site that ci.yml built and tested in this same run (no second build).
+# Pages must use "GitHub Actions" as its source, and the github-pages environment must allow the branch.
+# Runs only for pushes to main and manual dispatch; pull requests never trigger it.
+name: Deploy to GitHub Pages
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+# Deploys are queued, never cancelled mid-flight (a newer pending run replaces an older pending one)
+concurrency:
+    group: pages
+    cancel-in-progress: false
+
+jobs:
+    ci:
+        uses: ./.github/workflows/ci.yml
+        permissions:
+            contents: read
+
+    deploy:
+        needs: ci
+        # A manual run from any other branch builds and tests, but does not deploy
+        if: github.ref_type == 'branch' && github.ref_name == 'main'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: read
+            pages: write
+            id-token: write
+        environment:
+            name: github-pages
+            url: ${{ steps.deployment.outputs.page_url }}
+        steps:
+            # Picks up the "github-pages" artifact uploaded by the frontend job of ci.yml
+            - id: deployment
+              uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

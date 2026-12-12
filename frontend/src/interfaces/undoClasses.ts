@@ -1,3 +1,7 @@
+import type { ProofState } from './interfaces';
+
+type VisualInfo = ProofState['visualInfo'][number];
+
 export class BaseUndo {
     nodes: number[];
     name: string;
@@ -60,5 +64,26 @@ export class HideUndo extends BaseUndo {
         super(nodes, 'HideUndo');
         this.positions = positions;
         this.nPiNodes = nPiNodes;
+    }
+}
+
+// Full copy of the state that unfoldNextNode changes: the pi nodes, who is hidden by which pi, and the visual info
+export class UnfoldNextUndo extends BaseUndo {
+    hiddenNodes: number[][];
+    isHidden: { id: number; pi: number | undefined }[];
+    visualInfo: { [id: number]: VisualInfo };
+    nodesSelected: number[];
+
+    constructor(
+        hiddenNodes: number[][],
+        isHidden: { id: number; pi: number | undefined }[],
+        visualInfo: { [id: number]: VisualInfo },
+        nodesSelected: number[],
+    ) {
+        super([], 'UnfoldNextUndo');
+        this.hiddenNodes = hiddenNodes;
+        this.isHidden = isHidden;
+        this.visualInfo = visualInfo;
+        this.nodesSelected = nodesSelected;
     }
 }
