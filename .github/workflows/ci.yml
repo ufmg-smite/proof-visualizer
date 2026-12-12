@@ -1,12 +1,12 @@
 # CI: wasm builds, frontend checks, bridge tests against the real solvers, and the static image build.
-# Also reusable: pages.yml calls it on pushes to the deploy branches and deploys the artifact built here, so those
-# pushes get CI through pages.yml (not through the push trigger below, which would run it twice).
+# Also reusable: pages.yml calls it on pushes to main and deploys the artifact built here, so those pushes get CI
+# through pages.yml (not through the push trigger below, which would run it twice).
 name: CI
 
 on:
     pull_request:
     push:
-        branches-ignore: [main, improvements]
+        branches-ignore: [main]
     workflow_dispatch:
     workflow_call:
 
@@ -43,7 +43,8 @@ jobs:
                   if-no-files-found: error
                   retention-days: 3
 
-    # Carcara -> WebAssembly (wasm/carcara/Dockerfile). Rust and GMP from source: the heavy build when cold.
+    # Carcara -> WebAssembly with Carcara's own recipe (wasm/Dockerfile in its repo), at the commit pinned by CARCARA_REV
+    # in bridge/Dockerfile, as a Git build context. Rust and GMP from source: the heavy build when cold.
     wasm-carcara:
         runs-on: ubuntu-24.04
         timeout-minutes: 45
@@ -52,10 +53,18 @@ jobs:
               with:
                   persist-credentials: false
             - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+            - name: Read the pinned Carcara commit
+              id: rev
+              run: |
+                  rev=$(sed -n 's/^ARG CARCARA_REV=//p' bridge/Dockerfile)
+                  echo "$rev" | grep -Eq '^[0-9a-f]{40}$' || { echo "bad CARCARA_REV: $rev" >&2; exit 1; }
+                  echo "sha=$rev" >> "$GITHUB_OUTPUT"
             - name: Build Carcara (WebAssembly)
               uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
               with:
-                  context: wasm/carcara
+                  # `file` is resolved inside the Git context, not in this checkout
+                  context: https://github.com/ufmg-smite/carcara.git#${{ steps.rev.outputs.sha }}
+                  file: wasm/Dockerfile
                   target: dist
                   outputs: type=local,dest=wasm/carcara/dist
                   cache-from: type=gha,scope=carcara-wasm

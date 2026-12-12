@@ -1,11 +1,11 @@
 # CD: deploys to GitHub Pages the site that ci.yml built and tested in this same run (no second build).
 # Pages must use "GitHub Actions" as its source, and the github-pages environment must allow the branch.
-# Runs only for pushes to the deploy branches and manual dispatch; pull requests never trigger it.
+# Runs only for pushes to main and manual dispatch; pull requests never trigger it.
 name: Deploy to GitHub Pages
 
 on:
     push:
-        branches: [main, improvements]
+        branches: [main]
     workflow_dispatch:
 
 permissions:
@@ -25,7 +25,7 @@ jobs:
     deploy:
         needs: ci
         # A manual run from any other branch builds and tests, but does not deploy
-        if: github.ref_type == 'branch' && contains(fromJSON('["main", "improvements"]'), github.ref_name)
+        if: github.ref_type == 'branch' && github.ref_name == 'main'
         runs-on: ubuntu-24.04
         timeout-minutes: 10
         permissions:
