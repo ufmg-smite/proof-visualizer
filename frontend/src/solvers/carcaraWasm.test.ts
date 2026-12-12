@@ -284,7 +284,7 @@ describe('carcaraWasm', () => {
         expect(worker.posted[0].files.map((f) => f.path)).toEqual(['/proof.alethe', '/problem.smt2']);
         const slicedProof = '(assume a0 true)\n(step t1 (cl) :rule resolution :premises (a0))\n';
         const slicedProblem = '(set-logic QF_UF)\n(check-sat)\n';
-        // The code writes <proof> <problem>, the help says the opposite: either order must work
+        // Older Carcara wrote <proof> <problem>, newer writes <problem> <proof>: either order must work
         worker.reply({ outputs: { '/sliced-out-1.txt': slicedProblem, '/sliced-out-2.txt': slicedProof } });
         await tick();
         await tick();

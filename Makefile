@@ -1,5 +1,7 @@
 # Run from the repo root inside WSL / Linux. Needs only Docker + Compose.
 COMPOSE ?= docker compose
+# Carcara commit of the wasm build. Read from the native build in bridge/Dockerfile, so the two cannot differ.
+CARCARA_REV ?= $(shell sed -n 's/^ARG CARCARA_REV=//p' bridge/Dockerfile)
 
 .PHONY: build dev web test logs down verit-wasm carcara-wasm
 
@@ -10,9 +12,11 @@ build: verit-wasm carcara-wasm
 verit-wasm:
 	docker build -o wasm/verit/dist --target dist wasm/verit
 
-# Carcara -> WebAssembly into wasm/carcara/dist (first build compiles GMP and Carcara; later runs hit the Docker cache)
+# Carcara -> WebAssembly into wasm/carcara/dist, with Carcara's own recipe (wasm/Dockerfile in its repo) at the pinned
+# commit as a Git build context. First build compiles GMP and Carcara; later runs hit the Docker cache.
 carcara-wasm:
-	docker build -o wasm/carcara/dist --target dist wasm/carcara
+	test -n "$(CARCARA_REV)"
+	docker build -f wasm/Dockerfile --target dist -o wasm/carcara/dist https://github.com/ufmg-smite/carcara.git#$(CARCARA_REV)
 
 dev: verit-wasm carcara-wasm
 	$(COMPOSE) up -d bridge frontend

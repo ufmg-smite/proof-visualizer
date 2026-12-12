@@ -207,7 +207,7 @@ export async function carcaraSliceWasm(req: CarcaraSliceRequest, opts: RunOption
     let slicedProof: string | null = null;
     let slicedProblem: string | null = null;
     if (r.exitCode === 0) {
-        // The help names the outputs <problem> <proof> but the code writes <proof> <problem>; classify by content.
+        // Carcara before d173ecbc wrote <proof> <problem>, the help says <problem> <proof>; classify by content so both work.
         for (const t of SLICE_OUT.map((p) => r.outputs[p])) {
             if (t === null || t === undefined) continue;
             if (looksLikeProblem(t)) slicedProblem = t;

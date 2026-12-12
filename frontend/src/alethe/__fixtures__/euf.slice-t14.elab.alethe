@@ -19,5 +19,5 @@
 (step t11 (cl (=> (and (= (f b) (f c)) (= a c)) (= (g (f a) b) (g (f b) b)))) :rule contraction :premises (t10))
 (step t12 (cl (not (and (= (f b) (f c)) (= a c))) (= (g (f a) b) (g (f b) b))) :rule implies :premises (t11))
 (step t13 (cl (not (= (f b) (f c))) (not (= a c)) (= (g (f a) b) (g (f b) b))) :rule resolution :premises (t0 t12) :args ((and (= (f b) (f c)) (= a c)) true))
-(step slice_end (cl) :rule hole :premises (t13))
+(step slice_end (cl) :rule hole :premises (t13) :args ("trust"))
 

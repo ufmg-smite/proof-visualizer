@@ -33,13 +33,13 @@ RUN curl -fsSL -o verit.tar.gz "https://www.verit-solver.org/download/${VERIT_VE
 
 # Carcara (pinned commit; rust 1.93 per its rust-toolchain.toml). GMP is built from source by gmp-mpfr-sys.
 FROM rust:1.93-bookworm AS carcara
-ARG CARCARA_REV=20bf49c5ce31089ac83118574c888669355aaae1
+# The wasm build (make carcara-wasm, CI) reads this line, so both stay at the same commit.
+ARG CARCARA_REV=7043482ea0335e4146a13449e264299fbb904e8b
 RUN apt-get update && apt-get install -y --no-install-recommends m4 make gcc \
     && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/tmp/target \
-    CARGO_TARGET_DIR=/tmp/target cargo install --locked --root /opt/carcara         --git https://github.com/ufmg-smite/carcara.git --rev "${CARCARA_REV}" carcara
+    cargo install --locked --root /opt/carcara         --git https://github.com/ufmg-smite/carcara.git --rev "${CARCARA_REV}" carcara
 
 # Runtime
 FROM node:22-bookworm-slim AS runtime

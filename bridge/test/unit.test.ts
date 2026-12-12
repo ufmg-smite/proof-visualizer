@@ -73,6 +73,10 @@ test('arg validation: verit and carcara', () => {
         assert.throws(() => validateUserArgs('carcara', [bad]), ArgError, bad);
     assert.deepEqual(validateUserArgs('carcara', ['-i', '--allowed-rules', 'foo', 'bar']), ['-i', '--allowed-rules', 'foo', 'bar']);
     assert.deepEqual(validateUserArgs('carcara', undefined), []);
+    // Hole-rewrite options (RARE + egglog, in-process): allowed, they run no external program
+    const holeArgs = ['--check-hole-rewrites', '--print-egglog', '--continuous-saturation', '--rare-check-timeout=500'];
+    assert.deepEqual(validateUserArgs('carcara', holeArgs), holeArgs);
+    assert.deepEqual(buildCarcaraArgs(['--allow-int-real-subtyping'], holeArgs), ['--allow-int-real-subtyping', ...holeArgs]);
 });
 
 test('arg building: enforced flags and overrides', () => {

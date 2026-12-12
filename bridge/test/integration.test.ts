@@ -421,6 +421,13 @@ describe(`real Carcara ${suite.name}`, { skip: suite.skip }, () => {
         assert.ok(!String(j.stderr).includes(String.fromCharCode(27)));
     });
 
+    test('check accepts the hole-rewrite options of Carcara #144', async () => {
+        const args = ['--check-hole-rewrites', '--rare-check-timeout=1000'];
+        const j = (await (await ctx.post('/api/carcara/check', { proof: fx('euf.alethe'), problem: fx('euf.smt2'), args })).json()) as Record<string, unknown>;
+        assert.equal(j.valid, true, String(j.stderr));
+        assert.equal(j.exitCode, 0);
+    });
+
     test('elaborate euf', async () => {
         const j = (await (await ctx.post('/api/carcara/elaborate', { proof: fx('euf.alethe'), problem: fx('euf.smt2') })).json()) as { proof: string | null; stderr: string };
         assert.ok(j.proof?.trimStart().startsWith('(assume'), j.stderr);

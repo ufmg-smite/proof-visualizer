@@ -295,7 +295,7 @@ export function createBridge(config: BridgeConfig, version = '0.0.0'): Server {
             let slicedProof: string | null = null;
             let slicedProblem: string | null = null;
             if (r.exitCode === 0) {
-                // Carcara's help names the outputs <problem> <proof> but the code writes <proof> <problem>; classify by content.
+                // Carcara before d173ecbc wrote <proof> <problem>, the help says <problem> <proof>; classify by content so both work.
                 const texts = await Promise.all([outA, outB].map((p) => readFile(p, 'utf8').catch(() => null)));
                 for (const t of texts) {
                     if (t === null) continue;

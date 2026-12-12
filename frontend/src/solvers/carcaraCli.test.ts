@@ -39,6 +39,12 @@ describe('carcara user args', () => {
         ]);
         expect(validateCarcaraUserArgs(undefined)).toEqual([]);
     });
+
+    it('lets the hole-rewrite options through (RARE + egglog, in-process)', () => {
+        const args = ['--check-hole-rewrites', '--print-egglog', '--continuous-saturation', '--rare-check-timeout=500'];
+        expect(validateCarcaraUserArgs(args)).toEqual(args);
+        expect(buildCarcaraArgs(CARCARA_DEFAULT_ARGS, args)).toEqual([...CARCARA_DEFAULT_ARGS, ...args]);
+    });
 });
 
 describe('carcara argv', () => {

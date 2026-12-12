@@ -69,6 +69,16 @@ describe.skipIf(!built)('Carcara wasm (real build)', () => {
         expect(parseCheckOutput(stdout)).toEqual({ valid: true, holey: false });
     });
 
+    it('accepts the hole-rewrite options of Carcara #144', async () => {
+        const argv = buildCarcaraArgv('check', [P, Q], {
+            rarePath: RARE,
+            userArgs: ['--check-hole-rewrites', '--rare-check-timeout=1000'],
+        });
+        const { stdout, code } = await run(argv, files(fixture('euf.alethe'), fixture('euf.smt2')));
+        expect(code).toBe(0);
+        expect(parseCheckOutput(stdout)).toEqual({ valid: true, holey: false });
+    });
+
     it('rejects a wrong proof with exit 1', async () => {
         const argv = buildCarcaraArgv('check', [P, Q], { rarePath: RARE });
         const { stdout, code } = await run(argv, files(fixture('verit-style.alethe'), fixture('verit-style.smt2')));

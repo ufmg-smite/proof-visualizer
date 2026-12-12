@@ -77,7 +77,9 @@ Windows note: `command` must be a real executable. `.cmd`/`.bat` files cannot be
 - Every Carcara call gets `--no-color` (clean stderr). `elaborate` and `slice` also get `--no-print-with-sharing` (otherwise Carcara renumbers `@p_N` names, which breaks splicing back into the original proof). Both are global flags placed before the subcommand.
 - Default options `--allow-int-real-subtyping` (needed by the cvc5 RARE file and veriT LIA proofs). Configurable via `tools.carcara.defaultArgs`; a user flag of the same name replaces it.
 - cvc5 proofs with `rare_rewrite` steps need `--rare-file`. The bridge ships `rare/cvc5-rewrites.rare` (cvc5 `proofs/alethe/rewrites.eo`, pinned commit in its header) and passes it to `check` and `elaborate` (and the elaboration of `slice`). Config `tools.carcara.rareFile` (path relative to `bridge/`, or `null` to disable) changes the default; a request may send `rareFile` (file content) to override it. `--rare-file` in user `args` stays denied.
-- Refresh the bundled file: `npm run fetch:rare` (optionally `-- --ref <sha>`).
+- Refresh the bundled file: `npm run fetch:rare` (optionally `-- --ref <sha>`). Carcara `7043482` rejects undeclared sort parameters, and cvc5's file has two (`ite-eq` uses `@T1` for `t2`, `or-not-refl` declares `T0` but uses `@T0`), so the bundled file and the fetch script change them to `@T0`; the file header says so. Everything else is cvc5's file as is (also at cvc5 `main`).
+- Carcara #144 added the checking options `--check-hole-rewrites`, `--print-egglog`, `--continuous-saturation` and `--rare-check-timeout <ms>` (to validate `TRUST_THEORY_REWRITE` holes with RARE and egglog, in-process). They are not denied, so users may pass them in `args`; at `7043482` the options exist but no engine consumes them yet (the PR says the engine arrives separately), so they change nothing. `--rare-file` is passed exactly as before.
+- Since #144 a `hole` step keeps its first argument when it is a string literal (`:args ("trust")`, `("untranslated rewrite")`), so elaborated proofs print it; before, hole arguments were dropped.
 - `/api/health` reports `rareFile` (basename or `null`) for Carcara.
 
 ### `lia_generic` and the SMT solver (`--smt-solver`)
@@ -131,10 +133,10 @@ Every tool result also carries `timedOut: boolean`; on timeout the process is ki
     - Carcara: `-x`, `--sat-ref-checker`, `--sat-solver`, `--drat-checker`, `--smt-solver` (all execute external programs; the bridge itself passes `--smt-solver` with the server-configured cvc5, see above), `--rare-file`, `--sliced-output`, `--from`, `-d`/`--max-distance`, `--eunoia-mech`.
 - If you set `HOST` to a non-loopback address, anyone who can reach the port can run your solvers; keep it on loopback or publish only on `127.0.0.1` (Docker).
 
-## Carcara CLI facts used (from `src/bin/cli/main.rs` and `app.rs`)
+## Carcara CLI facts used (from `src/bin/cli/main.rs` and `app.rs`, checked at commit `7043482`)
 
 - `check` prints `valid`/`holey`/`invalid` on stdout; on error logs to stderr, prints `invalid`, exits 1.
-- `elaborate` prints the status then the proof; `slice` prints the sliced proof to stdout and, with `--sliced-output`, writes files. The help names them `<problem> <proof>` but the code writes the proof to the first path and the problem to the second, so the bridge classifies the two files by content.
+- `elaborate` prints the status then the proof; `slice` prints the sliced proof to stdout and, with `--sliced-output`, writes files. Since `d173ecbc` the first path is the problem and the second the proof, as the help says; older versions wrote them the other way round, so the bridge classifies the two files by content and works with both.
 - Unlike `check`, `slice` accepts only a subset of check options (parsing options such as `-i`), applied to both slice and elaborate steps here.
 
 ## Tests

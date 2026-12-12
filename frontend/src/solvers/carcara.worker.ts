@@ -64,7 +64,7 @@ type CarcaraWorkerMessage = import('./carcaraWorkerTypes').CarcaraWorkerMessage;
             mod = await ctx.createCarcara({
                 print: (l) => out.push(l),
                 printErr: (l) => err.push(l),
-                // The glue asks for its link name (carcara-<hash>.wasm); the build ships it as carcara.wasm
+                // The glue asks for carcara.wasm (cargo names it carcara-<hash>.wasm in target/deps); map any .wasm to the shipped file
                 locateFile: (p) => baseUrl + (p.endsWith('.wasm') ? 'carcara.wasm' : p),
                 // Reuse the module compiled once on the main thread.
                 ...(wasmModule && {
